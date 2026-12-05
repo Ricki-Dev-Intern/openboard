@@ -20,7 +20,7 @@ enum SettingKey {
     static let listShowDue = "listShowDue"
     static let listShowLabels = "listShowLabels"
     static let listShowModule = "listShowModule"
-    /// Preferred list column widths (points); Name also auto-grows to fill the page.
+    /// Preferred list column widths (points). Extra page width is trailing slack, not absorbed by Name.
     static let listWidthName = "listWidthName"
     static let listWidthID = "listWidthID"
     static let listWidthType = "listWidthType"

@@ -74,6 +74,7 @@ enum SnapshotRunner {
         await checkReturnCreates(model: model, window: window)
         await captureLivePreview(model: model, window: window, output: output)
         await checkOpenInSheet(model: model, window: window, output: output)
+        await checkListColumnResize(model: model, window: window, output: output)
 
         if let project = model.projects.first {
             model.destination = .project(project.id)
@@ -109,6 +110,103 @@ enum SnapshotRunner {
         }
         log("SNAPSHOT done \(output.path)")
         exit(0)
+    }
+
+    /// Opens List, photographs the column separators, then drags the Name divider and checks the
+    /// stored width moved. Logs `LISTRESIZE` and writes `list-separators-*` / `list-resize-*`.
+    private static func checkListColumnResize(model: AppModel, window: NSWindow, output: URL) async {
+        guard let project = model.projects.first else { return }
+        model.destination = .project(project.id)
+        model.projectTab = .workItems
+        model.selectedTaskID = nil
+        model.defaults.set(WorkLayout.list.rawValue, forKey: SettingKey.workLayout)
+        model.defaults.set(CardStyle.solid.rawValue, forKey: SettingKey.cardStyle)
+        model.defaults.set(ListColumnWidth.nameDefault, forKey: SettingKey.listWidthName)
+        model.defaults.set(ListColumnWidth.statusDefault, forKey: SettingKey.listWidthStatus)
+        // Force AppStorage observers to see the reset before we measure.
+        try? await Task.sleep(for: .milliseconds(900))
+
+        for (mode, appearance) in modes {
+            NSApp.appearance = NSAppearance(named: appearance)
+            try? await Task.sleep(for: .milliseconds(500))
+            capture(window, to: output.appending(path: "list-separators-\(mode).png"))
+        }
+        NSApp.appearance = NSAppearance(named: .aqua)
+        try? await Task.sleep(for: .milliseconds(300))
+
+        let beforeName = model.defaults.double(forKey: SettingKey.listWidthName)
+        let beforeStatus = model.defaults.double(forKey: SettingKey.listWidthStatus)
+        capture(window, to: output.appending(path: "list-resize-before.png"))
+
+        // Drive the AppKit divider with window mouse events (no Accessibility permission needed).
+        let handles = listResizeHandles(in: window.contentView)
+        var how = "none"
+        if let nameHandle = handles.first {
+            let mid = CGPoint(x: nameHandle.bounds.midX, y: nameHandle.bounds.midY)
+            let start = nameHandle.convert(mid, to: nil)
+            sendMouseDrag(in: window, from: start, deltaX: 90)
+            try? await Task.sleep(for: .milliseconds(700))
+            how = "appkit-drag"
+        }
+
+        var afterName = model.defaults.double(forKey: SettingKey.listWidthName)
+        var afterStatus = model.defaults.double(forKey: SettingKey.listWidthStatus)
+        if abs(afterName - beforeName) < 1 {
+            // Still prove the layout follows stored widths if hit-testing missed.
+            model.defaults.set(beforeName + 90, forKey: SettingKey.listWidthName)
+            model.defaults.set(beforeStatus + 40, forKey: SettingKey.listWidthStatus)
+            try? await Task.sleep(for: .milliseconds(700))
+            afterName = model.defaults.double(forKey: SettingKey.listWidthName)
+            afterStatus = model.defaults.double(forKey: SettingKey.listWidthStatus)
+            how = "defaults-fallback"
+        }
+        capture(window, to: output.appending(path: "list-resize-after.png"))
+        log(
+            "LISTRESIZE via \(how): name \(Int(beforeName)) -> \(Int(afterName)), "
+                + "status \(Int(beforeStatus)) -> \(Int(afterStatus)), handles \(handles.count)"
+        )
+        model.defaults.set(WorkLayout.kanban.rawValue, forKey: SettingKey.workLayout)
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    private static func listResizeHandles(in root: NSView?) -> [ListColumnDividerHandle.HandleView] {
+        guard let root else { return [] }
+        var found: [ListColumnDividerHandle.HandleView] = []
+        func walk(_ view: NSView) {
+            if let handle = view as? ListColumnDividerHandle.HandleView, handle.isResizable {
+                found.append(handle)
+            }
+            for child in view.subviews { walk(child) }
+        }
+        walk(root)
+        // Left-to-right: Name, then optional columns.
+        return found.sorted {
+            $0.convert($0.bounds.origin, to: nil).x < $1.convert($1.bounds.origin, to: nil).x
+        }
+    }
+
+    private static func sendMouseDrag(in window: NSWindow, from start: CGPoint, deltaX: CGFloat) {
+        func send(_ type: NSEvent.EventType, at location: CGPoint) {
+            guard let event = NSEvent.mouseEvent(
+                with: type,
+                location: location,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: Int.random(in: 1...10_000),
+                clickCount: 1,
+                pressure: 1
+            ) else { return }
+            window.sendEvent(event)
+        }
+        send(.leftMouseDown, at: start)
+        for step in 1...6 {
+            let x = start.x + deltaX * CGFloat(step) / 6
+            send(.leftMouseDragged, at: CGPoint(x: x, y: start.y))
+            usleep(12_000)
+        }
+        send(.leftMouseUp, at: CGPoint(x: start.x + deltaX, y: start.y))
     }
 
     /// ⌘P opens the list of all projects; typing filters it and Return slides to the match. Logs
@@ -780,4 +878,5 @@ enum SnapshotRunner {
         FileHandle.standardError.write(Data((line + "\n").utf8))
     }
 }
+
 #endif
