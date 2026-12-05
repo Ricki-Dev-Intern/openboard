@@ -7,11 +7,86 @@ import SwiftUI
 ///
 /// Covered: `#` headings, `-`/`*`/`+` bullets, numbered lists, `- [ ]` and `- [x]` checklists, `>`
 /// quotes, fenced code, `---` rules, and inline **bold**, *italic*, `code`, ~~strikethrough~~, and
-/// [links](https://example.com). ⌘B and ⌘I wrap the selection in bold or italic markers.
-struct MarkdownEditor: NSViewRepresentable {
+/// [links](https://example.com). A format bar adds Bold, Bullets, and Link; ⌘B / ⌘I still wrap the
+/// selection. Storage stays plain Markdown, so existing notes keep every character.
+struct MarkdownEditor: View {
     @Binding var text: String
     var placeholder = ""
+    /// When false, only the Live Preview field shows (no Bold / Bullets / Link bar).
+    var showsFormatBar = true
     /// Called when the editor gains (true) or loses (false) the keyboard.
+    var onFocusChange: (Bool) -> Void = { _ in }
+
+    @ViewState private var bridge = MarkdownEditorBridge()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if showsFormatBar {
+                MarkdownFormatBar(bridge: bridge)
+            }
+            MarkdownTextEditor(text: $text, placeholder: placeholder, bridge: bridge, onFocusChange: onFocusChange)
+        }
+    }
+}
+
+/// Holds the AppKit text view so the SwiftUI format bar can run Bold / Bullets / Link.
+final class MarkdownEditorBridge {
+    weak var textView: MarkdownTextView?
+}
+
+/// Bold, bullet list, and hyperlink controls for task notes. Actions insert Markdown; the Live
+/// Preview styler renders them. Existing notes are unchanged until you edit them.
+private struct MarkdownFormatBar: View {
+    let bridge: MarkdownEditorBridge
+
+    var body: some View {
+        HStack(spacing: 4) {
+            FormatBarButton(symbol: "bold", help: "Bold (⌘B)") {
+                bridge.textView?.window?.makeFirstResponder(bridge.textView)
+                bridge.textView?.applyBold()
+            }
+            FormatBarButton(symbol: "list.bullet", help: "Bullet list") {
+                bridge.textView?.window?.makeFirstResponder(bridge.textView)
+                bridge.textView?.toggleBulletList()
+            }
+            FormatBarButton(symbol: "link", help: "Add or edit hyperlink") {
+                bridge.textView?.window?.makeFirstResponder(bridge.textView)
+                bridge.textView?.insertOrEditLink()
+            }
+            Spacer(minLength: 0)
+            Text("Markdown")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .help("Notes stay Markdown under the hood — bold, lists, and links keep working in export, CLI, and older builds.")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Notes formatting")
+    }
+}
+
+private struct FormatBarButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// AppKit Live Preview field used by `MarkdownEditor`.
+private struct MarkdownTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder = ""
+    var bridge: MarkdownEditorBridge
     var onFocusChange: (Bool) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -51,6 +126,7 @@ struct MarkdownEditor: NSViewRepresentable {
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         context.coordinator.view = view
+        bridge.textView = view
         context.coordinator.restyle()
         return scroll
     }
@@ -68,6 +144,7 @@ struct MarkdownEditor: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
+        bridge.textView = scroll.documentView as? MarkdownTextView
         guard let view = scroll.documentView as? MarkdownTextView else { return }
         view.placeholder = placeholder
         if view.string != text {
@@ -83,12 +160,12 @@ struct MarkdownEditor: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate, NSLayoutManagerDelegate {
-        var parent: MarkdownEditor
+        var parent: MarkdownTextEditor
         weak var view: MarkdownTextView?
         /// The paragraphs shown as raw Markdown: those under the selection while the editor is focused.
         private var activeRange: NSRange?
 
-        init(_ parent: MarkdownEditor) { self.parent = parent }
+        init(_ parent: MarkdownTextEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
             guard let view else { return }
@@ -160,7 +237,8 @@ struct MarkdownEditor: NSViewRepresentable {
 }
 
 final class MarkdownTextView: NSTextView {
-    weak var coordinator: MarkdownEditor.Coordinator?
+    // fileprivate: Coordinator is private to this file; default internal fails outside the type.
+    fileprivate weak var coordinator: MarkdownTextEditor.Coordinator?
     var placeholder = "" { didSet { needsDisplay = true } }
     private(set) var isFocused = false
 
@@ -187,11 +265,106 @@ final class MarkdownTextView: NSTextView {
             return super.performKeyEquivalent(with: event)
         }
         switch event.charactersIgnoringModifiers {
-        case "b": wrapSelection(in: "**")
+        case "b": applyBold()
         case "i": wrapSelection(in: "_")
         default: return super.performKeyEquivalent(with: event)
         }
         return true
+    }
+
+    /// Wraps the selection in `**…**` (or puts the caret between a new pair).
+    func applyBold() {
+        wrapSelection(in: "**")
+    }
+
+    /// Toggles a `- ` bullet on each selected paragraph. Keeps checklist lines as-is when adding
+    /// bullets; removing a bullet leaves the rest of the line intact.
+    func toggleBulletList() {
+        let ns = string as NSString
+        let selection = selectedRange()
+        if ns.length == 0 {
+            insertText("- ", replacementRange: NSRange(location: 0, length: 0))
+            return
+        }
+        let block = ns.paragraphRange(for: selection)
+        var lines: [String] = []
+        ns.enumerateSubstrings(in: block, options: [.byParagraphs, .substringNotRequired]) { _, range, _, _ in
+            lines.append(ns.substring(with: range))
+        }
+        if lines.isEmpty {
+            insertText("- ", replacementRange: selection)
+            return
+        }
+        let bullet = try! NSRegularExpression(pattern: #"^(\s*)([-*+])\s+"#)
+        let check = try! NSRegularExpression(pattern: #"^(\s*)([-*+])\s+\[[ xX]\]\s+"#)
+        let nonEmpty = lines.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let allBulleted = !nonEmpty.isEmpty && nonEmpty.allSatisfy { line in
+            let body = line.hasSuffix("\n") ? String(line.dropLast()) : line
+            let local = NSRange(location: 0, length: (body as NSString).length)
+            return bullet.firstMatch(in: body, range: local) != nil
+                || check.firstMatch(in: body, range: local) != nil
+        }
+        let replacement = lines.map { raw -> String in
+            let hasNewline = raw.hasSuffix("\n")
+            let body = hasNewline ? String(raw.dropLast()) : raw
+            let local = NSRange(location: 0, length: (body as NSString).length)
+            let next: String
+            if allBulleted {
+                if let match = check.firstMatch(in: body, range: local) {
+                    next = (body as NSString).substring(from: match.range.length)
+                } else if let match = bullet.firstMatch(in: body, range: local) {
+                    next = (body as NSString).substring(from: match.range.length)
+                } else {
+                    next = body
+                }
+            } else if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                next = body
+            } else if check.firstMatch(in: body, range: local) != nil || bullet.firstMatch(in: body, range: local) != nil {
+                next = body
+            } else {
+                next = "- " + body
+            }
+            return next + (hasNewline ? "\n" : "")
+        }.joined()
+        insertText(replacement, replacementRange: block)
+        setSelectedRange(NSRange(location: block.location, length: (replacement as NSString).length))
+    }
+
+    /// Prompts for link text and a URL, then inserts `[text](url)` Markdown at the selection.
+    func insertOrEditLink() {
+        let range = selectedRange()
+        let selected = (string as NSString).substring(with: range)
+        let alert = NSAlert()
+        alert.messageText = "Add Link"
+        alert.informativeText = "Link text and web address are saved as Markdown, so they still work in older OpenBoard builds and exports."
+        alert.addButton(withTitle: "Add")
+        alert.addButton(withTitle: "Cancel")
+        let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        textField.placeholderString = "Link text"
+        textField.stringValue = selected.isEmpty ? "" : selected
+        let urlField = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        urlField.placeholderString = "https://example.com"
+        urlField.stringValue = "https://"
+        let stack = NSStackView(views: [textField, urlField])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.frame = NSRect(x: 0, y: 0, width: 300, height: 56)
+        alert.accessoryView = stack
+        alert.window.initialFirstResponder = selected.isEmpty ? textField : urlField
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let label = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        var target = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, !target.isEmpty else { return }
+        if target == "https://" { return }
+        // Escape Markdown link metacharacters lightly so the note stays valid text.
+        let safeLabel = label.replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+        if target.contains(" "), !target.hasPrefix("<") { target = "<\(target)>" }
+        let markdown = "[\(safeLabel)](\(target))"
+        insertText(markdown, replacementRange: range)
+        let inserted = (markdown as NSString).length
+        setSelectedRange(NSRange(location: range.location + inserted, length: 0))
+        coordinator?.restyle()
     }
 
     /// Wraps the selection in `marker`, or puts the caret between a new pair.
@@ -201,6 +374,7 @@ final class MarkdownTextView: NSTextView {
         insertText(marker + selected + marker, replacementRange: range)
         let markerLength = (marker as NSString).length
         setSelectedRange(NSRange(location: range.location + markerLength, length: (selected as NSString).length))
+        coordinator?.restyle()
     }
 
     /// The code blocks on screen: their panels and the code a copy button copies.
