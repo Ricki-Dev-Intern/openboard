@@ -76,6 +76,7 @@ enum SnapshotRunner {
         await checkOpenInSheet(model: model, window: window, output: output)
         await checkListColumnResize(model: model, window: window, output: output)
         await checkListTopAlign(model: model, window: window, output: output)
+        await captureCustomColumns(model: model, window: window, output: output)
 
         if let project = model.projects.first {
             model.destination = .project(project.id)
@@ -202,6 +203,65 @@ enum SnapshotRunner {
 
         window.setContentSize(NSSize(width: 1500, height: 900))
         model.defaults.set(WorkLayout.kanban.rawValue, forKey: SettingKey.workLayout)
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// List with custom columns visible (text / select pills / date) plus project-settings editor.
+    private static func captureCustomColumns(model: AppModel, window: NSWindow, output: URL) async {
+        guard let project = model.projects.first else { return }
+        model.destination = .project(project.id)
+        model.projectTab = .workItems
+        model.selectedTaskID = nil
+        model.defaults.set(WorkLayout.list.rawValue, forKey: SettingKey.workLayout)
+        model.defaults.set(CardStyle.solid.rawValue, forKey: SettingKey.cardStyle)
+        // Hide a few built-ins so custom columns stay in frame.
+        model.defaults.set(false, forKey: SettingKey.listShowID)
+        model.defaults.set(false, forKey: SettingKey.listShowType)
+        model.defaults.set(false, forKey: SettingKey.listShowPriority)
+        model.defaults.set(false, forKey: SettingKey.listShowLabels)
+        model.defaults.set(false, forKey: SettingKey.listShowModule)
+        model.defaults.set("", forKey: SettingKey.listHiddenCustomFields)
+        window.setContentSize(NSSize(width: 1500, height: 900))
+        try? await Task.sleep(for: .milliseconds(900))
+
+        for (mode, appearance) in modes {
+            NSApp.appearance = NSAppearance(named: appearance)
+            try? await Task.sleep(for: .milliseconds(500))
+            capture(window, to: output.appending(path: "custom-columns-list-\(mode).png"))
+        }
+
+        if let about = model.tasks.first(where: { $0.title.contains("About") }) {
+            model.selectedTaskID = about.id
+            try? await Task.sleep(for: .milliseconds(700))
+            for (mode, appearance) in modes {
+                NSApp.appearance = NSAppearance(named: appearance)
+                try? await Task.sleep(for: .milliseconds(400))
+                capture(window, to: output.appending(path: "custom-columns-details-\(mode).png"))
+            }
+            model.selectedTaskID = nil
+        }
+
+        for (mode, appearance) in modes {
+            NSApp.appearance = NSAppearance(named: appearance)
+            model.projectBeingEdited = project
+            try? await Task.sleep(for: .milliseconds(900))
+            if let sheet = window.attachedSheet {
+                scrollSheetToBottom(sheet)
+                try? await Task.sleep(for: .milliseconds(400))
+                capture(sheet, to: output.appending(path: "custom-columns-settings-\(mode).png"))
+            }
+            model.projectBeingEdited = nil
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+
+        model.defaults.set(true, forKey: SettingKey.listShowID)
+        model.defaults.set(true, forKey: SettingKey.listShowType)
+        model.defaults.set(true, forKey: SettingKey.listShowPriority)
+        model.defaults.set(true, forKey: SettingKey.listShowLabels)
+        model.defaults.set(true, forKey: SettingKey.listShowModule)
+        model.defaults.set(WorkLayout.kanban.rawValue, forKey: SettingKey.workLayout)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        log("CUSTOMCOLUMNS fields=\(model.customFields.count) values=\(model.customValuesByTask.count)")
         try? await Task.sleep(for: .milliseconds(300))
     }
 
@@ -882,6 +942,21 @@ enum SnapshotRunner {
             dismiss()
             try? await Task.sleep(for: .milliseconds(500))
         }
+    }
+
+    private static func scrollSheetToBottom(_ sheet: NSWindow) {
+        func walk(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            for child in view.subviews {
+                if let found = walk(child) { return found }
+            }
+            return nil
+        }
+        guard let root = sheet.contentView, let scroll = walk(root) else { return }
+        let doc = scroll.documentView ?? scroll.contentView
+        let maxY = max(0, doc.bounds.height - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: maxY))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     /// A to-do card lifted over the first in-progress lane, so the shot shows both outlines.

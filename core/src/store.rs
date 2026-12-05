@@ -6,9 +6,9 @@ use rusqlite::Connection;
 use crate::db;
 use crate::error::CoreError;
 use crate::model::{
-    Cycle, Lane, Module, NewProject, PROJECT_COLORS, Pin, PinKind, Priority, Project, TaskChange, TaskItem, TaskKind,
-    TaskLabel, TaskStatus, normalized_key, normalized_theme_colors, required_text, suggested_key, validate_cycle_dates,
-    validate_date,
+    CustomField, CustomFieldOption, CustomFieldType, Cycle, Lane, Module, NewProject, PROJECT_COLORS, Pin, PinKind,
+    Priority, Project, TaskChange, TaskCustomValue, TaskItem, TaskKind, TaskLabel, TaskStatus, normalized_key,
+    normalized_theme_colors, required_text, suggested_key, validate_cycle_dates, validate_date,
 };
 use crate::search::{self, SearchResults};
 use crate::transfer::{self, ImportMode, ImportSummary};
@@ -216,6 +216,147 @@ impl ProjectStore {
         }
         transaction.commit()?;
         Ok(updated)
+    }
+
+    // MARK: Custom fields
+
+    pub fn custom_fields(&self, project_id: String) -> Result<Vec<CustomField>, CoreError> {
+        db::custom_fields(&self.connection(), &project_id)
+    }
+
+    pub fn create_custom_field(
+        &self,
+        project_id: String,
+        name: String,
+        field_type: CustomFieldType,
+    ) -> Result<CustomField, CoreError> {
+        let name = required_text(&name, "Column name")?;
+        let connection = self.connection();
+        if !db::project_exists(&connection, &project_id)? {
+            return Err(CoreError::not_found(&project_id));
+        }
+        let field = CustomField {
+            id: db::new_id(),
+            sort_order: db::next_custom_field_order(&connection, &project_id)?,
+            project_id,
+            name,
+            field_type,
+            options: Vec::new(),
+        };
+        db::upsert_custom_field(&connection, &field)?;
+        Ok(field)
+    }
+
+    /// Renames a custom column. Type cannot change after create.
+    pub fn update_custom_field(&self, field: CustomField) -> Result<CustomField, CoreError> {
+        let name = required_text(&field.name, "Column name")?;
+        let connection = self.connection();
+        let existing = db::custom_field(&connection, &field.id)?;
+        let updated = CustomField { name, options: existing.options.clone(), ..existing };
+        db::upsert_custom_field(&connection, &updated)?;
+        db::custom_field(&connection, &updated.id)
+    }
+
+    pub fn delete_custom_field(&self, id: String) -> Result<(), CoreError> {
+        if db::delete_custom_field(&self.connection(), &id)? == 0 {
+            return Err(CoreError::not_found(&id));
+        }
+        Ok(())
+    }
+
+    pub fn reorder_custom_fields(
+        &self,
+        project_id: String,
+        ordered_ids: Vec<String>,
+    ) -> Result<Vec<CustomField>, CoreError> {
+        let mut connection = self.connection();
+        let existing = db::custom_fields(&connection, &project_id)?;
+        if ordered_ids.len() != existing.len()
+            || ordered_ids.iter().any(|id| !existing.iter().any(|field| field.id == *id))
+        {
+            return Err(CoreError::invalid("Custom field order must list every column in the project once."));
+        }
+        let transaction = connection.transaction()?;
+        db::set_custom_field_order(&transaction, &ordered_ids)?;
+        transaction.commit()?;
+        db::custom_fields(&self.connection(), &project_id)
+    }
+
+    pub fn create_custom_field_option(
+        &self,
+        field_id: String,
+        name: String,
+        color: String,
+    ) -> Result<CustomFieldOption, CoreError> {
+        let name = required_text(&name, "Option name")?;
+        let color = required_text(&color, "Option color")?;
+        let connection = self.connection();
+        let field = db::custom_field(&connection, &field_id)?;
+        if !field.field_type.is_select() {
+            return Err(CoreError::invalid("Only single- and multi-select columns have options."));
+        }
+        let option = CustomFieldOption {
+            id: db::new_id(),
+            field_id,
+            name,
+            color,
+            sort_order: db::next_custom_field_option_order(&connection, &field.id)?,
+        };
+        db::upsert_custom_field_option(&connection, &option)?;
+        Ok(option)
+    }
+
+    pub fn update_custom_field_option(&self, option: CustomFieldOption) -> Result<CustomFieldOption, CoreError> {
+        let name = required_text(&option.name, "Option name")?;
+        let color = required_text(&option.color, "Option color")?;
+        let connection = self.connection();
+        let existing = db::custom_field_option(&connection, &option.id)?;
+        let updated = CustomFieldOption { name, color, ..existing };
+        db::upsert_custom_field_option(&connection, &updated)?;
+        Ok(updated)
+    }
+
+    pub fn delete_custom_field_option(&self, id: String) -> Result<(), CoreError> {
+        if db::delete_custom_field_option(&self.connection(), &id)? == 0 {
+            return Err(CoreError::not_found(&id));
+        }
+        Ok(())
+    }
+
+    /// All custom values for tasks in a project (batched for the list grid).
+    pub fn task_custom_values(&self, project_id: String) -> Result<Vec<TaskCustomValue>, CoreError> {
+        db::task_custom_values_in_project(&self.connection(), &project_id)
+    }
+
+    /// Sets or clears one task's value for a custom field. Empty text/date/options clear the value.
+    pub fn set_task_custom_value(&self, value: TaskCustomValue) -> Result<TaskCustomValue, CoreError> {
+        let mut connection = self.connection();
+        let task = db::task(&connection, &value.task_id)?;
+        let field = db::custom_field(&connection, &value.field_id)?;
+        if field.project_id != task.project_id {
+            return Err(CoreError::invalid("A task can only use custom columns from its own project."));
+        }
+        let cleaned = normalize_custom_value(&field, value)?;
+        let before = display_custom_value(
+            &connection,
+            &field,
+            db::task_custom_value(&connection, &cleaned.task_id, &cleaned.field_id)?,
+        )?;
+        let transaction = connection.transaction()?;
+        db::set_task_custom_value(&transaction, &cleaned)?;
+        let after_value = db::task_custom_value(&transaction, &cleaned.task_id, &cleaned.field_id)?;
+        let after = display_custom_value(&transaction, &field, after_value.clone())?;
+        if before != after {
+            record(&transaction, &cleaned.task_id, &field.name, &before, &after)?;
+        }
+        transaction.commit()?;
+        Ok(after_value.unwrap_or(TaskCustomValue {
+            task_id: cleaned.task_id,
+            field_id: cleaned.field_id,
+            text_value: None,
+            date_value: None,
+            option_ids: Vec::new(),
+        }))
     }
 
     pub fn set_project_archived(&self, id: String, archived: bool) -> Result<Project, CoreError> {
@@ -681,6 +822,68 @@ fn record(connection: &Connection, task_id: &str, field: &str, old: &str, new: &
             new_value: new.into(),
         },
     )
+}
+
+fn normalize_custom_value(field: &CustomField, value: TaskCustomValue) -> Result<TaskCustomValue, CoreError> {
+    match field.field_type {
+        CustomFieldType::Text => {
+            let text = value.text_value.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+            Ok(TaskCustomValue { text_value: text, date_value: None, option_ids: Vec::new(), ..value })
+        }
+        CustomFieldType::Date => {
+            if let Some(date) = &value.date_value {
+                validate_date(date)?;
+            }
+            Ok(TaskCustomValue { text_value: None, date_value: value.date_value, option_ids: Vec::new(), ..value })
+        }
+        CustomFieldType::SingleSelect => {
+            let mut option_ids = value.option_ids;
+            option_ids.dedup();
+            if option_ids.len() > 1 {
+                return Err(CoreError::invalid("A single-select column takes at most one option."));
+            }
+            for option_id in &option_ids {
+                if !field.options.iter().any(|option| option.id == *option_id) {
+                    return Err(CoreError::invalid("That option does not belong to this column."));
+                }
+            }
+            Ok(TaskCustomValue { text_value: None, date_value: None, option_ids, ..value })
+        }
+        CustomFieldType::MultiSelect => {
+            let mut option_ids = value.option_ids;
+            option_ids.sort();
+            option_ids.dedup();
+            for option_id in &option_ids {
+                if !field.options.iter().any(|option| option.id == *option_id) {
+                    return Err(CoreError::invalid("That option does not belong to this column."));
+                }
+            }
+            Ok(TaskCustomValue { text_value: None, date_value: None, option_ids, ..value })
+        }
+    }
+}
+
+fn display_custom_value(
+    connection: &Connection,
+    field: &CustomField,
+    value: Option<TaskCustomValue>,
+) -> Result<String, CoreError> {
+    let Some(value) = value else {
+        return Ok(String::new());
+    };
+    Ok(match field.field_type {
+        CustomFieldType::Text => value.text_value.unwrap_or_default(),
+        CustomFieldType::Date => value.date_value.unwrap_or_default(),
+        CustomFieldType::SingleSelect | CustomFieldType::MultiSelect => {
+            let mut names = value
+                .option_ids
+                .iter()
+                .map(|id| db::custom_field_option(connection, id).map(|option| option.name))
+                .collect::<Result<Vec<_>, _>>()?;
+            names.sort();
+            names.join(", ")
+        }
+    })
 }
 
 /// One history entry per field that changed.
@@ -1494,5 +1697,114 @@ mod tests {
         assert_eq!(titles(store.tasks(project.id.clone()).unwrap()), ["Old idea", "Keep"]);
         let fields: Vec<String> = store.task_history(task.id.clone()).unwrap().into_iter().map(|c| c.field).collect();
         assert_eq!(&fields[..2], ["restored", "archived"]);
+    }
+
+    #[test]
+    fn custom_fields_round_trip_values_and_export() {
+        use crate::model::{CustomFieldType, TaskCustomValue};
+
+        let store = store();
+        let project = store.create_project("Website".into()).unwrap();
+        let todo = lane(&store, &project, TaskStatus::Todo);
+        let task = store.create_task(todo.id, "Homepage".into(), false).unwrap();
+
+        let notes = store.create_custom_field(project.id.clone(), "Quick notes".into(), CustomFieldType::Text).unwrap();
+        let auth =
+            store.create_custom_field(project.id.clone(), "Auth method".into(), CustomFieldType::SingleSelect).unwrap();
+        let tags =
+            store.create_custom_field(project.id.clone(), "Channels".into(), CustomFieldType::MultiSelect).unwrap();
+        let launch =
+            store.create_custom_field(project.id.clone(), "Launch date".into(), CustomFieldType::Date).unwrap();
+
+        let sso = store.create_custom_field_option(auth.id.clone(), "SSO".into(), "green".into()).unwrap();
+        let password = store.create_custom_field_option(auth.id.clone(), "Password".into(), "red".into()).unwrap();
+        let email = store.create_custom_field_option(tags.id.clone(), "Email".into(), "blue".into()).unwrap();
+        let slack = store.create_custom_field_option(tags.id.clone(), "Slack".into(), "purple".into()).unwrap();
+
+        store
+            .set_task_custom_value(TaskCustomValue {
+                task_id: task.id.clone(),
+                field_id: notes.id.clone(),
+                text_value: Some("  Hero copy  ".into()),
+                date_value: None,
+                option_ids: vec![],
+            })
+            .unwrap();
+        store
+            .set_task_custom_value(TaskCustomValue {
+                task_id: task.id.clone(),
+                field_id: auth.id.clone(),
+                text_value: None,
+                date_value: None,
+                option_ids: vec![sso.id.clone()],
+            })
+            .unwrap();
+        store
+            .set_task_custom_value(TaskCustomValue {
+                task_id: task.id.clone(),
+                field_id: tags.id.clone(),
+                text_value: None,
+                date_value: None,
+                option_ids: vec![email.id.clone(), slack.id.clone()],
+            })
+            .unwrap();
+        store
+            .set_task_custom_value(TaskCustomValue {
+                task_id: task.id.clone(),
+                field_id: launch.id.clone(),
+                text_value: None,
+                date_value: Some("2026-12-15".into()),
+                option_ids: vec![],
+            })
+            .unwrap();
+
+        assert!(matches!(
+            store.set_task_custom_value(TaskCustomValue {
+                task_id: task.id.clone(),
+                field_id: auth.id.clone(),
+                text_value: None,
+                date_value: None,
+                option_ids: vec![sso.id.clone(), password.id.clone()],
+            }),
+            Err(CoreError::InvalidInput { .. })
+        ));
+
+        let values = store.task_custom_values(project.id.clone()).unwrap();
+        assert_eq!(values.len(), 4);
+        let text = values.iter().find(|v| v.field_id == notes.id).unwrap();
+        assert_eq!(text.text_value.as_deref(), Some("Hero copy"));
+        let single = values.iter().find(|v| v.field_id == auth.id).unwrap();
+        assert_eq!(single.option_ids.as_slice(), [sso.id.as_str()]);
+        let multi = values.iter().find(|v| v.field_id == tags.id).unwrap();
+        assert_eq!(multi.option_ids.len(), 2);
+        let date = values.iter().find(|v| v.field_id == launch.id).unwrap();
+        assert_eq!(date.date_value.as_deref(), Some("2026-12-15"));
+
+        let history: Vec<_> = store.task_history(task.id.clone()).unwrap().into_iter().map(|c| c.field).collect();
+        assert!(history.contains(&"Quick notes".to_string()));
+        assert!(history.contains(&"Auth method".to_string()));
+
+        let copy = ProjectStore::open(IN_MEMORY.into()).unwrap();
+        copy.import_json(store.export_json().unwrap(), ImportMode::Replace).unwrap();
+        let copied = copy.custom_fields(project.id.clone()).unwrap();
+        assert_eq!(copied.len(), 4);
+        assert_eq!(copied.iter().find(|f| f.id == auth.id).unwrap().options.len(), 2);
+        let copied_values = copy.task_custom_values(project.id.clone()).unwrap();
+        assert_eq!(copied_values.len(), 4);
+        assert_eq!(
+            copied_values.iter().find(|v| v.field_id == notes.id).unwrap().text_value.as_deref(),
+            Some("Hero copy")
+        );
+
+        store.delete_custom_field_option(sso.id).unwrap();
+        store.delete_custom_field(auth.id).unwrap();
+        assert_eq!(store.custom_fields(project.id.clone()).unwrap().len(), 3);
+        assert!(
+            store
+                .task_custom_values(project.id)
+                .unwrap()
+                .iter()
+                .all(|v| v.field_id != tags.id || v.option_ids.len() == 2)
+        );
     }
 }

@@ -12,8 +12,8 @@ mod transfer;
 
 pub use error::CoreError;
 pub use model::{
-    Cycle, Lane, Module, NewProject, Pin, PinKind, Priority, Project, TaskChange, TaskItem, TaskKind, TaskLabel,
-    TaskStatus, ThemeMode,
+    CustomField, CustomFieldOption, CustomFieldType, Cycle, Lane, Module, NewProject, Pin, PinKind, Priority, Project,
+    TaskChange, TaskCustomValue, TaskItem, TaskKind, TaskLabel, TaskStatus, ThemeMode,
 };
 pub use search::SearchResults;
 pub use store::ProjectStore;

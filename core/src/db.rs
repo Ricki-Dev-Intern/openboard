@@ -4,8 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::error::CoreError;
 use crate::model::{
-    Cycle, DEFAULT_PROJECT_ICON, Lane, Module, PROJECT_COLORS, Pin, PinKind, Project, TaskChange, TaskItem, TaskLabel,
-    TaskStatus, suggested_key,
+    CustomField, CustomFieldOption, Cycle, DEFAULT_PROJECT_ICON, Lane, Module, PROJECT_COLORS, Pin, PinKind, Project,
+    TaskChange, TaskCustomValue, TaskItem, TaskLabel, TaskStatus, suggested_key,
 };
 
 type Migration = fn(&Connection) -> Result<(), CoreError>;
@@ -19,6 +19,7 @@ const MIGRATIONS: &[Migration] = &[
     add_pins,
     add_task_history,
     add_task_archive,
+    add_custom_fields,
 ];
 
 pub(crate) const DEFAULT_LANES: [(&str, TaskStatus); 4] = [
@@ -33,6 +34,9 @@ const LABEL_COLUMNS: &str = "id, project_id, name, color, sort_order";
 const CYCLE_COLUMNS: &str = "id, project_id, name, start_date, end_date, sort_order";
 const MODULE_COLUMNS: &str = "id, project_id, name, description, sort_order";
 const LANE_COLUMNS: &str = "id, project_id, name, status, sort_order";
+const CUSTOM_FIELD_COLUMNS: &str = "id, project_id, name, field_type, sort_order";
+const CUSTOM_FIELD_OPTION_COLUMNS: &str = "id, field_id, name, color, sort_order";
+const TASK_CUSTOM_VALUE_COLUMNS: &str = "task_id, field_id, text_value, date_value";
 const TASK_COLUMNS: &str = "t.id, t.project_id, t.lane_id, t.title, t.notes, t.status, t.priority, t.due_date, \
      t.sort_order, t.created_at, t.completed_at, t.number, \
      (SELECT group_concat(tl.label_id, ',') FROM task_label tl WHERE tl.task_id = t.id), \
@@ -258,6 +262,46 @@ fn add_project_themes(conn: &Connection) -> Result<(), CoreError> {
 /// Archived tasks leave the board but stay in the store, ready to restore.
 fn add_task_archive(conn: &Connection) -> Result<(), CoreError> {
     conn.execute_batch("ALTER TABLE task ADD COLUMN archived_at INTEGER;")?;
+    Ok(())
+}
+
+/// Per-project custom list columns and their values on tasks (Asana-style fields).
+fn add_custom_fields(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        r"
+        CREATE TABLE custom_field (
+            id          TEXT PRIMARY KEY,
+            project_id  TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+            name        TEXT NOT NULL,
+            field_type  TEXT NOT NULL,
+            sort_order  INTEGER NOT NULL
+        );
+        CREATE INDEX custom_field_by_project ON custom_field (project_id, sort_order);
+        CREATE TABLE custom_field_option (
+            id          TEXT PRIMARY KEY,
+            field_id    TEXT NOT NULL REFERENCES custom_field(id) ON DELETE CASCADE,
+            name        TEXT NOT NULL,
+            color       TEXT NOT NULL,
+            sort_order  INTEGER NOT NULL
+        );
+        CREATE INDEX custom_field_option_by_field ON custom_field_option (field_id, sort_order);
+        CREATE TABLE task_custom_value (
+            task_id     TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+            field_id    TEXT NOT NULL REFERENCES custom_field(id) ON DELETE CASCADE,
+            text_value  TEXT,
+            date_value  TEXT,
+            PRIMARY KEY (task_id, field_id)
+        );
+        CREATE INDEX task_custom_value_by_field ON task_custom_value (field_id);
+        CREATE TABLE task_custom_option (
+            task_id    TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+            field_id   TEXT NOT NULL REFERENCES custom_field(id) ON DELETE CASCADE,
+            option_id  TEXT NOT NULL REFERENCES custom_field_option(id) ON DELETE CASCADE,
+            PRIMARY KEY (task_id, field_id, option_id)
+        );
+        CREATE INDEX task_custom_option_by_option ON task_custom_option (option_id);
+        ",
+    )?;
     Ok(())
 }
 
@@ -884,6 +928,299 @@ pub(crate) fn upsert_task(conn: &Connection, task: &TaskItem) -> Result<(), Core
         task.module_id,
         task.archived_at
     ])?;
+    Ok(())
+}
+
+fn custom_field_from_row(row: &Row<'_>) -> rusqlite::Result<CustomField> {
+    Ok(CustomField {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        name: row.get(2)?,
+        field_type: row.get(3)?,
+        sort_order: row.get(4)?,
+        options: Vec::new(),
+    })
+}
+
+fn custom_field_option_from_row(row: &Row<'_>) -> rusqlite::Result<CustomFieldOption> {
+    Ok(CustomFieldOption {
+        id: row.get(0)?,
+        field_id: row.get(1)?,
+        name: row.get(2)?,
+        color: row.get(3)?,
+        sort_order: row.get(4)?,
+    })
+}
+
+pub(crate) fn custom_fields(conn: &Connection, project_id: &str) -> Result<Vec<CustomField>, CoreError> {
+    let sql =
+        format!("SELECT {CUSTOM_FIELD_COLUMNS} FROM custom_field WHERE project_id = ?1 ORDER BY sort_order, name");
+    let mut statement = conn.prepare_cached(&sql)?;
+    let mut fields = statement.query_map([project_id], custom_field_from_row)?.collect::<Result<Vec<_>, _>>()?;
+    for field in &mut fields {
+        field.options = custom_field_options(conn, &field.id)?;
+    }
+    Ok(fields)
+}
+
+pub(crate) fn all_custom_fields(conn: &Connection) -> Result<Vec<CustomField>, CoreError> {
+    let sql = format!("SELECT {CUSTOM_FIELD_COLUMNS} FROM custom_field ORDER BY project_id, sort_order, name");
+    let mut statement = conn.prepare_cached(&sql)?;
+    let mut fields = statement.query_map([], custom_field_from_row)?.collect::<Result<Vec<_>, _>>()?;
+    for field in &mut fields {
+        field.options = custom_field_options(conn, &field.id)?;
+    }
+    Ok(fields)
+}
+
+pub(crate) fn custom_field(conn: &Connection, id: &str) -> Result<CustomField, CoreError> {
+    let sql = format!("SELECT {CUSTOM_FIELD_COLUMNS} FROM custom_field WHERE id = ?1");
+    let mut field =
+        conn.query_row(&sql, [id], custom_field_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))?;
+    field.options = custom_field_options(conn, &field.id)?;
+    Ok(field)
+}
+
+pub(crate) fn upsert_custom_field(conn: &Connection, field: &CustomField) -> Result<(), CoreError> {
+    conn.prepare_cached(
+        "INSERT INTO custom_field (id, project_id, name, field_type, sort_order) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (id) DO UPDATE SET
+             project_id = excluded.project_id, name = excluded.name,
+             field_type = excluded.field_type, sort_order = excluded.sort_order",
+    )?
+    .execute(params![field.id, field.project_id, field.name, field.field_type, field.sort_order])?;
+    Ok(())
+}
+
+pub(crate) fn next_custom_field_order(conn: &Connection, project_id: &str) -> Result<i64, CoreError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM custom_field WHERE project_id = ?1",
+        [project_id],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn set_custom_field_order(conn: &Connection, ordered_ids: &[String]) -> Result<(), CoreError> {
+    let mut statement = conn.prepare_cached("UPDATE custom_field SET sort_order = ?2 WHERE id = ?1")?;
+    for (order, id) in ordered_ids.iter().enumerate() {
+        statement.execute(params![id, order as i64])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_custom_field(conn: &Connection, id: &str) -> Result<usize, CoreError> {
+    Ok(conn.execute("DELETE FROM custom_field WHERE id = ?1", [id])?)
+}
+
+pub(crate) fn custom_field_options(conn: &Connection, field_id: &str) -> Result<Vec<CustomFieldOption>, CoreError> {
+    let sql = format!(
+        "SELECT {CUSTOM_FIELD_OPTION_COLUMNS} FROM custom_field_option WHERE field_id = ?1 ORDER BY sort_order, name"
+    );
+    let mut statement = conn.prepare_cached(&sql)?;
+    let rows = statement.query_map([field_id], custom_field_option_from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn custom_field_option(conn: &Connection, id: &str) -> Result<CustomFieldOption, CoreError> {
+    let sql = format!("SELECT {CUSTOM_FIELD_OPTION_COLUMNS} FROM custom_field_option WHERE id = ?1");
+    conn.query_row(&sql, [id], custom_field_option_from_row).optional()?.ok_or_else(|| CoreError::not_found(id))
+}
+
+pub(crate) fn upsert_custom_field_option(conn: &Connection, option: &CustomFieldOption) -> Result<(), CoreError> {
+    conn.prepare_cached(
+        "INSERT INTO custom_field_option (id, field_id, name, color, sort_order) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (id) DO UPDATE SET
+             field_id = excluded.field_id, name = excluded.name,
+             color = excluded.color, sort_order = excluded.sort_order",
+    )?
+    .execute(params![option.id, option.field_id, option.name, option.color, option.sort_order])?;
+    Ok(())
+}
+
+pub(crate) fn next_custom_field_option_order(conn: &Connection, field_id: &str) -> Result<i64, CoreError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM custom_field_option WHERE field_id = ?1",
+        [field_id],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn delete_custom_field_option(conn: &Connection, id: &str) -> Result<usize, CoreError> {
+    Ok(conn.execute("DELETE FROM custom_field_option WHERE id = ?1", [id])?)
+}
+
+fn option_ids_for(conn: &Connection, task_id: &str, field_id: &str) -> Result<Vec<String>, CoreError> {
+    let mut statement = conn.prepare_cached(
+        "SELECT option_id FROM task_custom_option WHERE task_id = ?1 AND field_id = ?2 ORDER BY option_id",
+    )?;
+    let rows = statement.query_map(params![task_id, field_id], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn task_custom_value(
+    conn: &Connection,
+    task_id: &str,
+    field_id: &str,
+) -> Result<Option<TaskCustomValue>, CoreError> {
+    let sql = format!("SELECT {TASK_CUSTOM_VALUE_COLUMNS} FROM task_custom_value WHERE task_id = ?1 AND field_id = ?2");
+    let row = conn
+        .query_row(&sql, params![task_id, field_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .optional()?;
+    let option_ids = option_ids_for(conn, task_id, field_id)?;
+    Ok(match row {
+        Some((task_id, field_id, text_value, date_value)) => {
+            Some(TaskCustomValue { task_id, field_id, text_value, date_value, option_ids })
+        }
+        None if option_ids.is_empty() => None,
+        None => Some(TaskCustomValue {
+            task_id: task_id.to_string(),
+            field_id: field_id.to_string(),
+            text_value: None,
+            date_value: None,
+            option_ids,
+        }),
+    })
+}
+
+pub(crate) fn task_custom_values_in_project(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Vec<TaskCustomValue>, CoreError> {
+    let sql = format!(
+        "SELECT {TASK_CUSTOM_VALUE_COLUMNS} FROM task_custom_value tcv
+         INNER JOIN task t ON t.id = tcv.task_id
+         WHERE t.project_id = ?1"
+    );
+    let mut statement = conn.prepare_cached(&sql)?;
+    let mut values: Vec<TaskCustomValue> = statement
+        .query_map([project_id], |row| {
+            Ok(TaskCustomValue {
+                task_id: row.get(0)?,
+                field_id: row.get(1)?,
+                text_value: row.get(2)?,
+                date_value: row.get(3)?,
+                option_ids: Vec::new(),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    // Select-only values may exist without a task_custom_value row (options alone).
+    let mut option_statement = conn.prepare_cached(
+        "SELECT tco.task_id, tco.field_id, tco.option_id FROM task_custom_option tco
+         INNER JOIN task t ON t.id = tco.task_id
+         WHERE t.project_id = ?1 ORDER BY tco.task_id, tco.field_id, tco.option_id",
+    )?;
+    let option_rows = option_statement.query_map([project_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+    })?;
+    use std::collections::HashMap;
+    let mut by_key: HashMap<(String, String), usize> = HashMap::new();
+    for (index, value) in values.iter().enumerate() {
+        by_key.insert((value.task_id.clone(), value.field_id.clone()), index);
+    }
+    for row in option_rows {
+        let (task_id, field_id, option_id) = row?;
+        if let Some(&index) = by_key.get(&(task_id.clone(), field_id.clone())) {
+            values[index].option_ids.push(option_id);
+        } else {
+            by_key.insert((task_id.clone(), field_id.clone()), values.len());
+            values.push(TaskCustomValue {
+                task_id,
+                field_id,
+                text_value: None,
+                date_value: None,
+                option_ids: vec![option_id],
+            });
+        }
+    }
+    Ok(values)
+}
+
+pub(crate) fn all_task_custom_values(conn: &Connection) -> Result<Vec<TaskCustomValue>, CoreError> {
+    let sql = format!("SELECT {TASK_CUSTOM_VALUE_COLUMNS} FROM task_custom_value");
+    let mut statement = conn.prepare_cached(&sql)?;
+    let mut values: Vec<TaskCustomValue> = statement
+        .query_map([], |row| {
+            Ok(TaskCustomValue {
+                task_id: row.get(0)?,
+                field_id: row.get(1)?,
+                text_value: row.get(2)?,
+                date_value: row.get(3)?,
+                option_ids: Vec::new(),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    use std::collections::HashMap;
+    let mut by_key: HashMap<(String, String), usize> = HashMap::new();
+    for (index, value) in values.iter().enumerate() {
+        by_key.insert((value.task_id.clone(), value.field_id.clone()), index);
+    }
+    let mut option_statement = conn.prepare_cached(
+        "SELECT task_id, field_id, option_id FROM task_custom_option ORDER BY task_id, field_id, option_id",
+    )?;
+    let option_rows = option_statement
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+    for row in option_rows {
+        let (task_id, field_id, option_id) = row?;
+        if let Some(&index) = by_key.get(&(task_id.clone(), field_id.clone())) {
+            values[index].option_ids.push(option_id);
+        } else {
+            by_key.insert((task_id.clone(), field_id.clone()), values.len());
+            values.push(TaskCustomValue {
+                task_id,
+                field_id,
+                text_value: None,
+                date_value: None,
+                option_ids: vec![option_id],
+            });
+        }
+    }
+    Ok(values)
+}
+
+/// Writes text/date and replaces select options for one task+field. Empty clears everything.
+pub(crate) fn set_task_custom_value(conn: &Connection, value: &TaskCustomValue) -> Result<(), CoreError> {
+    conn.execute(
+        "DELETE FROM task_custom_option WHERE task_id = ?1 AND field_id = ?2",
+        params![value.task_id, value.field_id],
+    )?;
+    let has_scalar = value.text_value.as_ref().is_some_and(|t| !t.is_empty()) || value.date_value.is_some();
+    let has_options = !value.option_ids.is_empty();
+    if !has_scalar && !has_options {
+        conn.execute(
+            "DELETE FROM task_custom_value WHERE task_id = ?1 AND field_id = ?2",
+            params![value.task_id, value.field_id],
+        )?;
+        return Ok(());
+    }
+    if has_scalar || has_options {
+        // Keep a row for select values too so export/import round-trips empty text/date slots cleanly.
+        conn.prepare_cached(
+            "INSERT INTO task_custom_value (task_id, field_id, text_value, date_value) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (task_id, field_id) DO UPDATE SET
+                 text_value = excluded.text_value, date_value = excluded.date_value",
+        )?
+        .execute(params![
+            value.task_id,
+            value.field_id,
+            value.text_value.as_ref().filter(|t| !t.is_empty()),
+            value.date_value
+        ])?;
+    }
+    let mut insert = conn.prepare_cached(
+        "INSERT OR IGNORE INTO task_custom_option (task_id, field_id, option_id) VALUES (?1, ?2, ?3)",
+    )?;
+    for option_id in &value.option_ids {
+        insert.execute(params![value.task_id, value.field_id, option_id])?;
+    }
     Ok(())
 }
 
