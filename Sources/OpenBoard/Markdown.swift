@@ -7,40 +7,104 @@ import SwiftUI
 ///
 /// Covered: `#` headings, `-`/`*`/`+` bullets, numbered lists, `- [ ]` and `- [x]` checklists, `>`
 /// quotes, fenced code, `---` rules, and inline **bold**, *italic*, `code`, ~~strikethrough~~, and
-/// [links](https://example.com). A format bar adds Bold, Bullets, and Link; ⌘B / ⌘I still wrap the
-/// selection. Storage stays plain Markdown, so existing notes keep every character.
+/// [links](https://example.com). A Teams-style format toggle (top-right) reveals Bold, Bullets, and
+/// Link; ⌘B / ⌘I still wrap the selection. Storage stays plain Markdown, so existing notes keep
+/// every character.
 struct MarkdownEditor: View {
     @Binding var text: String
     var placeholder = ""
-    /// When false, only the Live Preview field shows (no Bold / Bullets / Link bar).
+    /// Section label on the left of the header row (e.g. "Notes"). Uses the same body font as
+    /// Status / Type / Priority so the Notes block matches the property list above it.
+    var title: String? = nil
+    /// When false, only the Live Preview field shows (no format toggle or tools).
     var showsFormatBar = true
+    /// Shows a ✓ next to the format toggle while title/notes typing is unsaved.
+    var showsSaveButton = false
+    var onSave: () -> Void = {}
     /// Called when the editor gains (true) or loses (false) the keyboard.
     var onFocusChange: (Bool) -> Void = { _ in }
 
     @ViewState private var bridge = MarkdownEditorBridge()
+    /// Format tools stay collapsed until the A+pen toggle is clicked (Teams-style).
+    @ViewState private var formatExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if showsFormatBar {
-                MarkdownFormatBar(bridge: bridge)
+            if title != nil || showsFormatBar || showsSaveButton {
+                HStack(spacing: 4) {
+                    if let title {
+                        Text(title)
+                    }
+                    Spacer(minLength: 0)
+                    if showsSaveButton {
+                        SaveTextButton(action: onSave)
+                    }
+                    if showsFormatBar {
+                        if formatExpanded {
+                            MarkdownFormatTools(bridge: bridge)
+                            Text("Markdown")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .help(Self.markdownHelp)
+                                .layoutPriority(-1)
+                        }
+                        FormatToggleButton(isExpanded: formatExpanded) {
+                            formatExpanded.toggle()
+                        }
+                    }
+                }
+                .frame(minHeight: 24)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(title.map { "\($0) formatting" } ?? "Notes formatting")
             }
             MarkdownTextEditor(text: $text, placeholder: placeholder, bridge: bridge, onFocusChange: onFocusChange)
         }
     }
+
+    private static let markdownHelp =
+        "Notes stay Markdown under the hood — bold, lists, and links keep working in export, CLI, and older builds."
 }
 
-/// Holds the AppKit text view so the SwiftUI format bar can run Bold / Bullets / Link.
+/// Holds the AppKit text view so the SwiftUI format controls can run Bold / Bullets / Link.
 final class MarkdownEditorBridge {
     weak var textView: MarkdownTextView?
 }
 
-/// Bold, bullet list, and hyperlink controls for task notes. Actions insert Markdown; the Live
-/// Preview styler renders them. Existing notes are unchanged until you edit them.
-private struct MarkdownFormatBar: View {
+/// Teams-style A+pen control: expands or collapses Bold / Bullets / Link on the Notes header row.
+private struct FormatToggleButton: View {
+    var isExpanded: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            // A with a small pencil — reads like Teams' format toggle; glass circle matches panel chrome.
+            ZStack(alignment: .bottomTrailing) {
+                Text("A")
+                    .font(.system(size: 12, weight: .semibold))
+                Image(systemName: "pencil")
+                    .font(.system(size: 7, weight: .bold))
+                    .offset(x: 5, y: 3)
+            }
+            .foregroundStyle(isExpanded ? Color.accentColor : Color.primary)
+            .frame(width: 26, height: 26)
+            .contentShape(Circle())
+            .liquidGlass(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .help(isExpanded ? "Hide formatting" : "Show formatting")
+        .accessibilityLabel(isExpanded ? "Hide formatting" : "Show formatting")
+        .accessibilityAddTraits(isExpanded ? .isSelected : [])
+    }
+}
+
+/// Bold, bullet list, and hyperlink tools revealed by `FormatToggleButton`. Link still opens the
+/// existing prompt — redesign that popover in a follow-up; this is the stable entry point.
+private struct MarkdownFormatTools: View {
     let bridge: MarkdownEditorBridge
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             FormatBarButton(symbol: "bold", help: "Bold (⌘B)") {
                 bridge.textView?.window?.makeFirstResponder(bridge.textView)
                 bridge.textView?.applyBold()
@@ -49,18 +113,12 @@ private struct MarkdownFormatBar: View {
                 bridge.textView?.window?.makeFirstResponder(bridge.textView)
                 bridge.textView?.toggleBulletList()
             }
+            // Follow-up: replace insertOrEditLink's alert with a Teams/Outlook-style popover.
             FormatBarButton(symbol: "link", help: "Add or edit hyperlink") {
                 bridge.textView?.window?.makeFirstResponder(bridge.textView)
                 bridge.textView?.insertOrEditLink()
             }
-            Spacer(minLength: 0)
-            Text("Markdown")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .help("Notes stay Markdown under the hood — bold, lists, and links keep working in export, CLI, and older builds.")
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Notes formatting")
     }
 }
 

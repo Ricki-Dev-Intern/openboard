@@ -1,16 +1,17 @@
 # Rich text notes (Bold, Bullets, Links)
 
-This fork keeps OpenBoard’s notes as **Markdown** (same as upstream). Nothing in your existing notes is converted or deleted. The change adds a small formatting bar above task notes so you can apply **bold**, **bullet lists**, and **hyperlinks** without memorizing Markdown.
+This fork keeps OpenBoard’s notes as **Markdown** (same as upstream). Nothing in your existing notes is converted or deleted. Formatting sits behind a Teams-style **A+pen** toggle on the Notes header (top-right), so Bold / Bullets / Link are not always visible.
 
 ## What you’ll see in the app
 
 1. Open a work item (click a card or row).
-2. In **Notes**, use the bar:
+2. In **Notes**, click the **A✎** button (top-right, opposite the Notes label) to show formatting:
    - **B** — bold the selection (or ⌘B)
    - **≡** (bullet list) — turn selected lines into `-` bullets (click again to remove)
    - **Link** — enter link text + `https://…`; inserts `[text](url)` Markdown
-3. When you click away, Markdown markers hide and the note looks formatted (same Live Preview behavior as before).
-4. ⌘-click a link in the note to open it in your browser.
+3. Click **A✎** again to hide the tools. The Notes label matches Status / Type / Priority size.
+4. When you click away, Markdown markers hide and the note looks formatted (same Live Preview behavior as before).
+5. ⌘-click a link in the note to open it in your browser.
 
 Older OpenBoard builds, JSON export/import, and the `openboard` CLI/MCP still read these notes as Markdown.
 
