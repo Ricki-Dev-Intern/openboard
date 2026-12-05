@@ -111,7 +111,6 @@ private struct MarkdownFormatTools: View {
                 bridge.textView?.window?.makeFirstResponder(bridge.textView)
                 bridge.textView?.toggleBulletList()
             }
-            // Follow-up: replace insertOrEditLink's alert with a Teams/Outlook-style popover.
             FormatBarButton(symbol: "link", help: "Add or edit hyperlink") {
                 bridge.textView?.window?.makeFirstResponder(bridge.textView)
                 bridge.textView?.insertOrEditLink()
@@ -380,30 +379,54 @@ final class MarkdownTextView: NSTextView {
         setSelectedRange(NSRange(location: block.location, length: (replacement as NSString).length))
     }
 
-    /// Prompts for link text and a URL, then inserts `[text](url)` Markdown at the selection.
+    /// Prompts for display text and a URL (Outlook-style), then inserts `[text](url)` Markdown.
     func insertOrEditLink() {
         let range = selectedRange()
         let selected = (string as NSString).substring(with: range)
         let alert = NSAlert()
         alert.messageText = "Add Link"
-        alert.informativeText = "Link text and web address are saved as Markdown, so they still work in older OpenBoard builds and exports."
         alert.addButton(withTitle: "Add")
         alert.addButton(withTitle: "Cancel")
-        let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        textField.placeholderString = "Link text"
-        textField.stringValue = selected.isEmpty ? "" : selected
-        let urlField = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        urlField.placeholderString = "https://example.com"
+
+        // Frame-based accessory: an unconstrained NSStackView lets NSAlert crush empty fields.
+        let width: CGFloat = 340
+        let labelH: CGFloat = 16
+        let fieldH: CGFloat = 22
+        let gap: CGFloat = 4
+        let section: CGFloat = 10
+        // Bottom → top (AppKit y grows upward): URL field, URL label, Display field, Display label.
+        var y: CGFloat = 0
+        let urlField = NSTextField(frame: NSRect(x: 0, y: y, width: width, height: fieldH))
+        urlField.placeholderString = "https://"
         urlField.stringValue = "https://"
-        let stack = NSStackView(views: [textField, urlField])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 300, height: 56)
-        alert.accessoryView = stack
-        alert.window.initialFirstResponder = selected.isEmpty ? textField : urlField
+        urlField.cell?.wraps = false
+        urlField.cell?.isScrollable = true
+        y += fieldH + gap
+        let urlLabel = NSTextField(labelWithString: "Web address (URL)")
+        urlLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        urlLabel.frame = NSRect(x: 0, y: y, width: width, height: labelH)
+        y += labelH + section
+        let displayField = NSTextField(frame: NSRect(x: 0, y: y, width: width, height: fieldH))
+        displayField.placeholderString = "Text to display"
+        displayField.stringValue = selected.isEmpty ? "" : selected
+        displayField.cell?.wraps = false
+        displayField.cell?.isScrollable = true
+        y += fieldH + gap
+        let displayLabel = NSTextField(labelWithString: "Display as")
+        displayLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        displayLabel.frame = NSRect(x: 0, y: y, width: width, height: labelH)
+        y += labelH
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: width, height: y))
+        accessory.addSubview(urlField)
+        accessory.addSubview(urlLabel)
+        accessory.addSubview(displayField)
+        accessory.addSubview(displayLabel)
+        alert.accessoryView = accessory
+        alert.window.initialFirstResponder = selected.isEmpty ? displayField : urlField
+
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let label = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = displayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         var target = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty, !target.isEmpty else { return }
         if target == "https://" { return }
