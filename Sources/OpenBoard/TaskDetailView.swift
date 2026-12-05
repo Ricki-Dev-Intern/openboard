@@ -170,7 +170,7 @@ struct TaskDetailView: View {
                             if draft.notes != task.notes { SaveTextButton(action: saveText) }
                         }
                         .frame(minHeight: 24)
-                        // Live Preview: the line being edited shows its Markdown, the rest shows formatted.
+                        // Live Preview + format bar: Bold / Bullets / Link insert Markdown; storage stays Markdown.
                         MarkdownEditor(text: $draft.notes, placeholder: "Add notes…") { isFocused in
                             if !isFocused { saveText() }
                         }
