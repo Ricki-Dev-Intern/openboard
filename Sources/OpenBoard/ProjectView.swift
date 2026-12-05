@@ -1,3 +1,4 @@
+import AppKit
 import OpenBoardCore
 import SwiftUI
 
@@ -180,18 +181,25 @@ struct FilterMenu: View {
 }
 
 struct DisplayMenu: View {
+    @AppStorage(SettingKey.workLayout) private var layout: WorkLayout = .kanban
     @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
     @AppStorage(SettingKey.doneWindow) private var doneWindow: DoneWindow = .month
     @AppStorage(SettingKey.showBacklogColumn) private var showsBacklog = true
 
     var body: some View {
         Menu {
-            Section("Show on cards") {
-                CardPropertyToggles()
-            }
-            Toggle("Backlog column", isOn: $showsBacklog)
-            Picker("Density", selection: $density) {
-                ForEach(CardDensity.allCases) { Text($0.title).tag($0) }
+            if layout == .list {
+                Section("Show columns") {
+                    ListColumnToggles()
+                }
+            } else {
+                Section("Show on cards") {
+                    CardPropertyToggles()
+                }
+                Toggle("Backlog column", isOn: $showsBacklog)
+                Picker("Density", selection: $density) {
+                    ForEach(CardDensity.allCases) { Text($0.title).tag($0) }
+                }
             }
             Picker("Done lanes show", selection: $doneWindow) {
                 ForEach(DoneWindow.allCases) { Text($0.title).tag($0) }
@@ -204,48 +212,450 @@ struct DisplayMenu: View {
     }
 }
 
-/// The list layout: one section per lane, one row per work item.
+/// Fixed widths for optional list columns; Name fills the rest.
+private enum ListGrid {
+    static let nameMin: CGFloat = 220
+    static let id: CGFloat = 72
+    static let type: CGFloat = 36
+    static let status: CGFloat = 120
+    static let priority: CGFloat = 92
+    static let due: CGFloat = 108
+    static let labels: CGFloat = 160
+    static let module: CGFloat = 128
+    static let gap: CGFloat = 12
+    static let rowInset: CGFloat = 16
+}
+
+/// Which built-in list columns are visible (Name is always on).
+private struct ListColumnVisibility {
+    var showsID: Bool
+    var showsType: Bool
+    var showsStatus: Bool
+    var showsPriority: Bool
+    var showsDue: Bool
+    var showsLabels: Bool
+    var showsModule: Bool
+
+    var optionalWidth: CGFloat {
+        var width: CGFloat = 0
+        if showsID { width += ListGrid.id + ListGrid.gap }
+        if showsType { width += ListGrid.type + ListGrid.gap }
+        if showsStatus { width += ListGrid.status + ListGrid.gap }
+        if showsPriority { width += ListGrid.priority + ListGrid.gap }
+        if showsDue { width += ListGrid.due + ListGrid.gap }
+        if showsLabels { width += ListGrid.labels + ListGrid.gap }
+        if showsModule { width += ListGrid.module + ListGrid.gap }
+        return width
+    }
+
+    var minimumWidth: CGFloat {
+        ListGrid.rowInset * 2 + ListGrid.nameMin + optionalWidth
+    }
+}
+
+/// The list layout: a column header plus one section per lane, rows aligned as a grid.
 struct ListLayoutView: View {
     @Bindable var model: AppModel
     @AppStorage(SettingKey.doneWindow) private var doneWindow: DoneWindow = .month
+    @AppStorage(SettingKey.listShowID) private var showsID = true
+    @AppStorage(SettingKey.listShowType) private var showsType = true
+    @AppStorage(SettingKey.listShowStatus) private var showsStatus = true
+    @AppStorage(SettingKey.listShowPriority) private var showsPriority = true
+    @AppStorage(SettingKey.listShowDue) private var showsDue = true
+    @AppStorage(SettingKey.listShowLabels) private var showsLabels = true
+    @AppStorage(SettingKey.listShowModule) private var showsModule = true
+
+    private var columns: ListColumnVisibility {
+        ListColumnVisibility(
+            showsID: showsID, showsType: showsType, showsStatus: showsStatus,
+            showsPriority: showsPriority, showsDue: showsDue, showsLabels: showsLabels,
+            showsModule: showsModule
+        )
+    }
 
     var body: some View {
-        List(selection: $model.selectedTaskID) {
-            ForEach(model.lanes, id: \.id) { lane in
-                let tasks = model.visibleTasks(in: lane, doneCutoff: doneWindow.cutoffMillis)
+        ScrollView([.horizontal, .vertical]) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
-                    ForEach(tasks, id: \.id) { task in
-                        WorkItemRow(model: model, task: task)
-                            .tag(task.id)
-                            .contextMenu { TaskMenu(model: model, task: task) }
+                    ForEach(model.lanes, id: \.id) { lane in
+                        let tasks = model.visibleTasks(in: lane, doneCutoff: doneWindow.cutoffMillis)
+                        ListLaneBlock(model: model, lane: lane, tasks: tasks, columns: columns)
                     }
                 } header: {
-                    HStack(spacing: 8) {
-                        StatusIcon(status: lane.status)
-                        Text(lane.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Text("\(tasks.count)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            model.beginNewTask(in: lane)
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .glassButton(circle: true)
-                        .controlSize(.small)
-                        .help("Add a work item to \(lane.name)")
-                    }
-                    .padding(.vertical, 4)
+                    ListColumnHeader(columns: columns)
+                        .padding(.horizontal, ListGrid.rowInset)
+                        .padding(.vertical, 6)
+                        .frame(minWidth: columns.minimumWidth, maxWidth: .infinity, alignment: .leading)
+                        .background(.background.opacity(0.94))
+                        .overlay(alignment: .bottom) { Divider() }
                 }
             }
+            .frame(minWidth: columns.minimumWidth, maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 12)
         }
-        .listStyle(.inset)
+        .scrollIndicators(.automatic)
         .onDeleteCommand {
             if let task = model.selectedTask { model.requestDelete(task) }
         }
+    }
+}
+
+private struct ListLaneBlock: View {
+    @Bindable var model: AppModel
+    let lane: Lane
+    let tasks: [TaskItem]
+    let columns: ListColumnVisibility
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                StatusIcon(status: lane.status)
+                Text(lane.name)
+                    .font(.system(size: 13, weight: .semibold))
+                Text("\(tasks.count)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button {
+                    model.beginNewTask(in: lane)
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .glassButton(circle: true)
+                .controlSize(.small)
+                .help("Add a work item to \(lane.name)")
+            }
+            .padding(.horizontal, ListGrid.rowInset)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+
+            if tasks.isEmpty {
+                Text("No work items")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, ListGrid.rowInset)
+                    .padding(.bottom, 6)
+            } else {
+                ForEach(tasks, id: \.id) { task in
+                    ListColumnRow(model: model, task: task, columns: columns)
+                }
+            }
+        }
+        .frame(minWidth: columns.minimumWidth, maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ListColumnHeader: View {
+    let columns: ListColumnVisibility
+
+    var body: some View {
+        HStack(spacing: ListGrid.gap) {
+            Text("Name")
+                .frame(minWidth: ListGrid.nameMin, maxWidth: .infinity, alignment: .leading)
+            if columns.showsID {
+                Text("ID").frame(width: ListGrid.id, alignment: .leading)
+            }
+            if columns.showsType {
+                Text("Type").frame(width: ListGrid.type, alignment: .center)
+            }
+            if columns.showsStatus {
+                Text("Status").frame(width: ListGrid.status, alignment: .leading)
+            }
+            if columns.showsPriority {
+                Text("Priority").frame(width: ListGrid.priority, alignment: .leading)
+            }
+            if columns.showsDue {
+                Text("Due").frame(width: ListGrid.due, alignment: .leading)
+            }
+            if columns.showsLabels {
+                Text("Labels").frame(width: ListGrid.labels, alignment: .leading)
+            }
+            if columns.showsModule {
+                Text("Module").frame(width: ListGrid.module, alignment: .leading)
+            }
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .textCase(.uppercase)
+    }
+}
+
+/// One work item as aligned cells under the list column header.
+private struct ListColumnRow: View {
+    @Bindable var model: AppModel
+    let task: TaskItem
+    let columns: ListColumnVisibility
+    @ViewState private var isHovered = false
+
+    private var isSelected: Bool {
+        model.selectedTaskID == task.id
+    }
+
+    private var isDone: Bool {
+        task.status == .done
+    }
+
+    private var lanes: [Lane] {
+        model.lanes(forProject: task.projectId)
+    }
+
+    private var labels: [TaskLabel] {
+        model.labels(forProject: task.projectId)
+    }
+
+    private var modules: [Module] {
+        model.modules(forProject: task.projectId)
+    }
+
+    var body: some View {
+        HStack(spacing: ListGrid.gap) {
+            nameCell
+            if columns.showsID { idCell }
+            if columns.showsType { typeCell }
+            if columns.showsStatus { statusCell }
+            if columns.showsPriority { priorityCell }
+            if columns.showsDue { dueCell }
+            if columns.showsLabels { labelsCell }
+            if columns.showsModule { moduleCell }
+        }
+        .padding(.horizontal, ListGrid.rowInset)
+        .padding(.vertical, 5)
+        .frame(minWidth: columns.minimumWidth, maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(rowFill)
+                .padding(.horizontal, 6)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { select() })
+        .onHover { isHovered = $0 }
+        .contextMenu { TaskMenu(model: model, task: task) }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func select() {
+        model.selectedTaskID = task.id
+    }
+
+    private var rowFill: AnyShapeStyle {
+        if isSelected {
+            AnyShapeStyle(Color.accentColor.opacity(0.14))
+        } else if isHovered {
+            AnyShapeStyle(.quaternary.opacity(0.55))
+        } else {
+            AnyShapeStyle(.clear)
+        }
+    }
+
+    private var nameCell: some View {
+        Group {
+            if model.renamingTaskID == task.id {
+                TitleField(title: task.title, font: .body) { title in
+                    if let title { model.renameTask(task, to: title) } else { model.renamingTaskID = nil }
+                }
+            } else {
+                Text(task.title)
+                    .lineLimit(1)
+                    .foregroundStyle(isDone ? .secondary : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        select()
+                        model.renamingTaskID = task.id
+                    }
+            }
+        }
+        .frame(minWidth: ListGrid.nameMin, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var idCell: some View {
+        Text(model.identifier(of: task))
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(width: ListGrid.id, alignment: .leading)
+            .help("Copy ID")
+            .onTapGesture {
+                select()
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(model.identifier(of: task), forType: .string)
+            }
+    }
+
+    private var typeCell: some View {
+        Menu {
+            Picker("Type", selection: Binding(get: { task.kind }, set: { kind in
+                var edited = task
+                edited.kind = kind
+                model.save(edited)
+            })) {
+                ForEach(TaskKind.all, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            KindIcon(kind: task.kind)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: ListGrid.type, alignment: .center)
+        .help(task.kind.title)
+    }
+
+    private var statusCell: some View {
+        Menu {
+            Picker("Status", selection: Binding(
+                get: { task.laneId },
+                set: { laneID in
+                    if let lane = lanes.first(where: { $0.id == laneID }) {
+                        model.moveTask(task.id, to: lane, at: 0)
+                    }
+                }
+            )) {
+                ForEach(lanes, id: \.id) { lane in
+                    Label(lane.name, systemImage: lane.status.symbol).tag(lane.id)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 6) {
+                StatusIcon(status: task.status)
+                Text(lanes.first { $0.id == task.laneId }?.name ?? task.status.title)
+                    .lineLimit(1)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: ListGrid.status, alignment: .leading)
+    }
+
+    private var priorityCell: some View {
+        Menu {
+            Picker("Priority", selection: Binding(
+                get: { task.priority },
+                set: { model.setPriority($0, of: task) }
+            )) {
+                ForEach(Priority.all, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 6) {
+                PriorityIcon(priority: task.priority)
+                Text(task.priority.title)
+                    .lineLimit(1)
+                    .foregroundStyle(task.priority == .noPriority ? .tertiary : .secondary)
+                Spacer(minLength: 0)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: ListGrid.priority, alignment: .leading)
+    }
+
+    private var dueCell: some View {
+        Menu {
+            Button("Today") { setDue(Day.today) }
+            Button("Tomorrow") { setDue(Day.string(daysFromToday: 1)) }
+            Button("In a week") { setDue(Day.string(daysFromToday: 7)) }
+            Button("In two weeks") { setDue(Day.string(daysFromToday: 14)) }
+            if task.dueDate != nil {
+                Divider()
+                Button("No due date") { setDue(nil) }
+            }
+        } label: {
+            Group {
+                if let dueDate = task.dueDate {
+                    DueChip(dueDate: dueDate, isDone: isDone)
+                } else {
+                    Text("—").foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: ListGrid.due, alignment: .leading)
+    }
+
+    private var labelsCell: some View {
+        Menu {
+            if labels.isEmpty {
+                Text("No labels in this project")
+            } else {
+                ForEach(labels, id: \.id) { label in
+                    Toggle(label.name, isOn: Binding(
+                        get: { task.labelIds.contains(label.id) },
+                        set: { _ in model.toggle(label, on: task) }
+                    ))
+                }
+            }
+        } label: {
+            Group {
+                let chosen = model.labels(of: task)
+                if chosen.isEmpty {
+                    Text("—").foregroundStyle(.tertiary)
+                } else if chosen.count > 2 {
+                    Chip {
+                        Circle().fill(Palette.color(chosen[0].color)).frame(width: 7, height: 7)
+                        Text("\(chosen.count) labels").foregroundStyle(.secondary)
+                    }
+                    .help(chosen.map(\.name).joined(separator: ", "))
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(chosen, id: \.id) { LabelChip(label: $0) }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: ListGrid.labels, alignment: .leading)
+    }
+
+    private var moduleCell: some View {
+        Menu {
+            Picker("Module", selection: Binding(
+                get: { task.moduleId },
+                set: { moduleID in
+                    var edited = task
+                    edited.moduleId = moduleID
+                    model.save(edited)
+                }
+            )) {
+                Text("No module").tag(String?.none)
+                ForEach(modules, id: \.id) { Text($0.name).tag(Optional($0.id)) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Group {
+                if let module = model.module(of: task) {
+                    Chip {
+                        Image(systemName: "shippingbox")
+                        Text(module.name).lineLimit(1)
+                    }
+                    .foregroundStyle(.secondary)
+                } else {
+                    Text("—").foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: ListGrid.module, alignment: .leading)
+    }
+
+    private func setDue(_ day: String?) {
+        var edited = task
+        edited.dueDate = day
+        model.save(edited)
     }
 }
 

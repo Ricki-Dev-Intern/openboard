@@ -12,6 +12,14 @@ enum SettingKey {
     static let showDueDate = "showDueDate"
     static let showLabels = "showLabels"
     static let showModule = "showModule"
+    /// List column visibility (separate from board card chips).
+    static let listShowID = "listShowID"
+    static let listShowType = "listShowType"
+    static let listShowStatus = "listShowStatus"
+    static let listShowPriority = "listShowPriority"
+    static let listShowDue = "listShowDue"
+    static let listShowLabels = "listShowLabels"
+    static let listShowModule = "listShowModule"
     static let showBacklogColumn = "showBacklogColumn"
     static let workLayout = "workLayout"
     static let doneWindow = "doneWindow"
@@ -46,6 +54,13 @@ enum SettingKey {
             showDueDate: true,
             showLabels: true,
             showModule: true,
+            listShowID: true,
+            listShowType: true,
+            listShowStatus: true,
+            listShowPriority: true,
+            listShowDue: true,
+            listShowLabels: true,
+            listShowModule: true,
             showBacklogColumn: true,
             workLayout: WorkLayout.kanban.rawValue,
             doneWindow: DoneWindow.month.rawValue,
