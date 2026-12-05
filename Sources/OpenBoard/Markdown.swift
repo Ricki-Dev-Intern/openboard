@@ -244,12 +244,24 @@ private struct MarkdownTextEditor: NSViewRepresentable {
         func restyle() {
             guard let view, let storage = view.textStorage else { return }
             MarkdownStyler.style(storage, active: nil)
+            // Empty `**|**` / `*|*` shells (caret between delimiters) are not matched by the
+            // bold/italic regexes; keep those markers hidden so Bold/Italic never flash raw stars.
+            MarkdownStyler.hideEmptyEmphasisShell(around: view.selectedRange(), in: storage)
             if let layout = view.layoutManager {
                 let all = NSRange(location: 0, length: storage.length)
                 layout.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
                 layout.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
             }
-            view.typingAttributes = MarkdownStyler.baseAttributes
+            // Pending Bold/Italic (empty caret) keeps the trait on typingAttributes; otherwise reset.
+            if let marker = view.pendingEmphasisMarker {
+                view.typingAttributes = MarkdownStyler.attributes(having: marker == "**" || marker == "__" ? .boldFontMask : .italicFontMask)
+            } else if MarkdownStyler.isCaretInEmptyEmphasisShell(view.selectedRange(), in: storage) {
+                // Keep the visual trait while the caret sits in a hidden empty shell.
+                let trait = MarkdownStyler.emphasisTraitAroundCaret(view.selectedRange(), in: storage) ?? []
+                view.typingAttributes = trait.isEmpty ? MarkdownStyler.baseAttributes : MarkdownStyler.attributes(having: trait)
+            } else {
+                view.typingAttributes = MarkdownStyler.baseAttributes
+            }
             view.needsDisplay = true
         }
 
@@ -306,6 +318,9 @@ final class MarkdownTextView: NSTextView {
     fileprivate weak var coordinator: MarkdownTextEditor.Coordinator?
     var placeholder = "" { didSet { needsDisplay = true } }
     private(set) var isFocused = false
+    /// When Bold/Italic is toggled with an empty caret, defer inserting `**`/`*` until the next
+    /// character so the editor never flashes raw markers. Storage still becomes Markdown on type.
+    fileprivate var pendingEmphasisMarker: String?
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
@@ -320,6 +335,7 @@ final class MarkdownTextView: NSTextView {
         let accepted = super.resignFirstResponder()
         if accepted {
             isFocused = false
+            pendingEmphasisMarker = nil
             coordinator?.focusChanged(false)
         }
         return accepted
@@ -337,14 +353,50 @@ final class MarkdownTextView: NSTextView {
         return true
     }
 
-    /// Wraps the selection in `**…**` (or puts the caret between a new pair).
+    /// Wraps the selection in `**…**`. Empty caret: arm pending bold (no markers until type).
     func applyBold() {
-        wrapSelection(in: "**")
+        applyEmphasis(marker: "**")
     }
 
-    /// Wraps the selection in `*…*` (or puts the caret between a new pair). WYSIWYG shows italic.
+    /// Wraps the selection in `*…*`. Empty caret: arm pending italic (no markers until type).
     func applyItalic() {
-        wrapSelection(in: "*")
+        applyEmphasis(marker: "*")
+    }
+
+    private func applyEmphasis(marker: String) {
+        let range = selectedRange()
+        if range.length == 0 {
+            // Toggle pending format — never insert an empty `**|**` / `*|*` shell (those flash as stars).
+            if pendingEmphasisMarker == marker {
+                pendingEmphasisMarker = nil
+                typingAttributes = MarkdownStyler.baseAttributes
+            } else {
+                pendingEmphasisMarker = marker
+                let trait: NSFontTraitMask = marker == "**" || marker == "__" ? .boldFontMask : .italicFontMask
+                typingAttributes = MarkdownStyler.attributes(having: trait)
+            }
+            return
+        }
+        pendingEmphasisMarker = nil
+        wrapSelection(in: marker)
+    }
+
+    /// First character after pending Bold/Italic becomes `**char**` / `*char*` in one WYSIWYG edit.
+    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        let range = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
+        let text: String? = {
+            if let string = insertString as? String { return string }
+            if let attributed = insertString as? NSAttributedString { return attributed.string }
+            return nil
+        }()
+        if let marker = pendingEmphasisMarker, range.length == 0, let text, !text.isEmpty,
+           text.rangeOfCharacter(from: .newlines) == nil
+        {
+            pendingEmphasisMarker = nil
+            wrapInsertedText(text, marker: marker, at: range.location)
+            return
+        }
+        super.insertText(insertString, replacementRange: replacementRange)
     }
 
     /// Toggles a `- ` bullet on each selected paragraph. Keeps checklist lines as-is when adding
@@ -533,14 +585,41 @@ final class MarkdownTextView: NSTextView {
         return nil
     }
 
-    /// Wraps the selection in `marker`, or puts the caret between a new pair.
+    /// Wraps the selection in `marker`. Edits storage + styles in one batch so `*`/`**` never paint.
     private func wrapSelection(in marker: String) {
         let range = selectedRange()
         let selected = (string as NSString).substring(with: range)
-        insertText(marker + selected + marker, replacementRange: range)
+        replaceWithEmphasis(marker + selected + marker, replacing: range, marker: marker, innerLength: (selected as NSString).length)
+    }
+
+    /// Inserts `marker + text + marker` at `location` (pending Bold/Italic path) without flashing markers.
+    private func wrapInsertedText(_ text: String, marker: String, at location: Int) {
+        let range = NSRange(location: location, length: 0)
+        replaceWithEmphasis(marker + text + marker, replacing: range, marker: marker, innerLength: (text as NSString).length)
+    }
+
+    /// Single paint cycle: replace → style → hide delimiters → select inner → notify.
+    /// Avoids `insertText`, which painted raw `*`/`**` for a frame before `textDidChange` restyled.
+    private func replaceWithEmphasis(_ wrapped: String, replacing range: NSRange, marker: String, innerLength: Int) {
+        guard let storage = textStorage else { return }
+        guard shouldChangeText(in: range, replacementString: wrapped) else { return }
         let markerLength = (marker as NSString).length
-        setSelectedRange(NSRange(location: range.location + markerLength, length: (selected as NSString).length))
-        coordinator?.restyle()
+        let trait: NSFontTraitMask = markerLength >= 2 ? .boldFontMask : .italicFontMask
+
+        storage.beginEditing()
+        storage.replaceCharacters(in: range, with: wrapped)
+        let full = NSRange(location: range.location, length: (wrapped as NSString).length)
+        storage.setAttributes(MarkdownStyler.baseAttributes, range: full)
+        MarkdownStyler.style(storage, active: nil)
+        let open = NSRange(location: range.location, length: markerLength)
+        let close = NSRange(location: range.location + markerLength + innerLength, length: markerLength)
+        MarkdownStyler.hideEmphasisDelimiters(open: open, close: close, trait: trait, innerLength: innerLength, in: storage)
+        storage.endEditing()
+
+        setSelectedRange(NSRange(location: range.location + markerLength, length: innerLength))
+        typingAttributes = MarkdownStyler.attributes(having: trait)
+        // didChangeText → coordinator restyle; markers stay hidden (regex match or empty-shell helper).
+        didChangeText()
     }
 
     /// The code blocks on screen: their panels and the code a copy button copies.
@@ -648,6 +727,85 @@ enum MarkdownStyler {
     static let codeFont = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
     static var baseAttributes: [NSAttributedString.Key: Any] {
         [.font: bodyFont, .foregroundColor: NSColor.labelColor]
+    }
+
+    /// Body font with a trait — used for pending Bold/Italic typing and emphasis shells.
+    static func attributes(having trait: NSFontTraitMask) -> [NSAttributedString.Key: Any] {
+        [.font: NSFontManager.shared.convert(bodyFont, toHaveTrait: trait), .foregroundColor: NSColor.labelColor]
+    }
+
+    /// Hides open/close emphasis delimiters and applies `trait` to the inner span (if any).
+    static func hideEmphasisDelimiters(
+        open: NSRange, close: NSRange, trait: NSFontTraitMask, innerLength: Int, in storage: NSTextStorage
+    ) {
+        for marker in [open, close] where marker.length > 0 && NSMaxRange(marker) <= storage.length {
+            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: marker)
+            storage.addAttribute(.markdownHidden, value: true, range: marker)
+        }
+        guard innerLength > 0 else { return }
+        let inner = NSRange(location: NSMaxRange(open), length: innerLength)
+        guard NSMaxRange(inner) <= storage.length else { return }
+        storage.enumerateAttribute(.font, in: inner) { value, subrange, _ in
+            let font = value as? NSFont ?? bodyFont
+            storage.addAttribute(.font, value: NSFontManager.shared.convert(font, toHaveTrait: trait), range: subrange)
+        }
+    }
+
+    /// Empty `**|**` / `*|*` (caret between matching markers, no content) — regexes require `\S`.
+    static func hideEmptyEmphasisShell(around selection: NSRange, in storage: NSTextStorage) {
+        guard selection.length == 0,
+              let found = emptyEmphasisShell(at: selection.location, in: storage)
+        else { return }
+        hideEmphasisDelimiters(
+            open: found.open, close: found.close, trait: found.trait, innerLength: 0, in: storage
+        )
+    }
+
+    static func isCaretInEmptyEmphasisShell(_ selection: NSRange, in storage: NSTextStorage) -> Bool {
+        selection.length == 0 && emptyEmphasisShell(at: selection.location, in: storage) != nil
+    }
+
+    static func emphasisTraitAroundCaret(_ selection: NSRange, in storage: NSTextStorage) -> NSFontTraitMask? {
+        guard selection.length == 0 else { return nil }
+        return emptyEmphasisShell(at: selection.location, in: storage)?.trait
+    }
+
+    private static func emptyEmphasisShell(
+        at caret: Int, in storage: NSTextStorage
+    ) -> (open: NSRange, close: NSRange, trait: NSFontTraitMask)? {
+        let text = storage.string as NSString
+        guard text.length > 0, caret >= 0, caret <= text.length else { return nil }
+        // Longer delimiters first so `****` is bold, not italic `*` inside.
+        let candidates: [(String, NSFontTraitMask)] = [
+            ("**", .boldFontMask), ("__", .boldFontMask),
+            ("*", .italicFontMask), ("_", .italicFontMask),
+        ]
+        for (marker, trait) in candidates {
+            let len = (marker as NSString).length
+            guard caret >= len, caret + len <= text.length else { continue }
+            let before = text.substring(with: NSRange(location: caret - len, length: len))
+            let after = text.substring(with: NSRange(location: caret, length: len))
+            guard before == marker, after == marker else { continue }
+            if len == 1 {
+                // Reject the middle of `****` / `____` (those are empty bold shells).
+                if caret >= 2,
+                   text.substring(with: NSRange(location: caret - 2, length: 1)) == marker
+                {
+                    continue
+                }
+                if caret + 1 < text.length,
+                   text.substring(with: NSRange(location: caret + 1, length: 1)) == marker
+                {
+                    continue
+                }
+            }
+            return (
+                open: NSRange(location: caret - len, length: len),
+                close: NSRange(location: caret, length: len),
+                trait: trait
+            )
+        }
+        return nil
     }
 
     private static func regex(_ pattern: String) -> NSRegularExpression {
