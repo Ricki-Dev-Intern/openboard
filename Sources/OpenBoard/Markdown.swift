@@ -7,8 +7,8 @@ import SwiftUI
 ///
 /// Covered: `#` headings, `-`/`*`/`+` bullets, numbered lists, `- [ ]` and `- [x]` checklists, `>`
 /// quotes, fenced code, `---` rules, and inline **bold**, *italic*, `code`, ~~strikethrough~~, and
-/// [links](https://example.com). A Teams-style format toggle (top-right) reveals Bold, Bullets, and
-/// Link; ⌘B / ⌘I still wrap the selection.
+/// [links](https://example.com). A Teams-style format toggle (top-right) reveals Bold, Italic,
+/// Bullets, and Link; ⌘B / ⌘I still wrap the selection.
 struct MarkdownEditor: View {
     @Binding var text: String
     var placeholder = ""
@@ -60,12 +60,12 @@ struct MarkdownEditor: View {
     }
 }
 
-/// Holds the AppKit text view so the SwiftUI format controls can run Bold / Bullets / Link.
+/// Holds the AppKit text view so the SwiftUI format controls can run Bold / Italic / Bullets / Link.
 final class MarkdownEditorBridge {
     weak var textView: MarkdownTextView?
 }
 
-/// Teams-style A+pen control: expands or collapses Bold / Bullets / Link on the Notes header row.
+/// Teams-style A+pen control: expands or collapses Bold / Italic / Bullets / Link on the Notes header row.
 private struct FormatToggleButton: View {
     var isExpanded: Bool
     let action: () -> Void
@@ -96,8 +96,7 @@ private struct FormatToggleButton: View {
     }
 }
 
-/// Bold, bullet list, and hyperlink tools revealed by `FormatToggleButton`. Link still opens the
-/// existing prompt — redesign that popover in a follow-up; this is the stable entry point.
+/// Bold, italic, bullet list, and hyperlink tools revealed by `FormatToggleButton`.
 private struct MarkdownFormatTools: View {
     let bridge: MarkdownEditorBridge
 
@@ -106,6 +105,10 @@ private struct MarkdownFormatTools: View {
             FormatBarButton(symbol: "bold", help: "Bold (⌘B)") {
                 bridge.textView?.window?.makeFirstResponder(bridge.textView)
                 bridge.textView?.applyBold()
+            }
+            FormatBarButton(symbol: "italic", help: "Italic (⌘I)") {
+                bridge.textView?.window?.makeFirstResponder(bridge.textView)
+                bridge.textView?.applyItalic()
             }
             FormatBarButton(symbol: "list.bullet", help: "Bullet list") {
                 bridge.textView?.window?.makeFirstResponder(bridge.textView)
@@ -285,6 +288,19 @@ private struct MarkdownTextEditor: NSViewRepresentable {
     }
 }
 
+/// One Markdown hyperlink in the notes field (`[label](url)`), used for Edit Link.
+private final class MarkdownLinkMatch: NSObject {
+    let range: NSRange
+    let label: String
+    let url: String
+
+    init(range: NSRange, label: String, url: String) {
+        self.range = range
+        self.label = label
+        self.url = url
+    }
+}
+
 final class MarkdownTextView: NSTextView {
     // fileprivate: Coordinator is private to this file; default internal fails outside the type.
     fileprivate weak var coordinator: MarkdownTextEditor.Coordinator?
@@ -315,7 +331,7 @@ final class MarkdownTextView: NSTextView {
         }
         switch event.charactersIgnoringModifiers {
         case "b": applyBold()
-        case "i": wrapSelection(in: "_")
+        case "i": applyItalic()
         default: return super.performKeyEquivalent(with: event)
         }
         return true
@@ -324,6 +340,11 @@ final class MarkdownTextView: NSTextView {
     /// Wraps the selection in `**…**` (or puts the caret between a new pair).
     func applyBold() {
         wrapSelection(in: "**")
+    }
+
+    /// Wraps the selection in `*…*` (or puts the caret between a new pair). WYSIWYG shows italic.
+    func applyItalic() {
+        wrapSelection(in: "*")
     }
 
     /// Toggles a `- ` bullet on each selected paragraph. Keeps checklist lines as-is when adding
@@ -379,13 +400,56 @@ final class MarkdownTextView: NSTextView {
         setSelectedRange(NSRange(location: block.location, length: (replacement as NSString).length))
     }
 
-    /// Prompts for display text and a URL (Outlook-style), then inserts `[text](url)` Markdown.
+    /// Prompts for display text and a URL (Outlook-style), then inserts or replaces `[text](url)`.
+    /// When the caret/selection sits on an existing Markdown link, fields are pre-filled for edit.
     func insertOrEditLink() {
-        let range = selectedRange()
-        let selected = (string as NSString).substring(with: range)
+        presentLinkDialog(editing: markdownLink(at: selectedRange()))
+    }
+
+    /// Right-click on a hyperlink offers Edit Link, which opens the same dialog pre-filled.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        var fraction: CGFloat = 0
+        let index: Int
+        if let layout = layoutManager, let container = textContainer {
+            let glyph = layout.glyphIndex(
+                for: NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y),
+                in: container, fractionOfDistanceThroughGlyph: &fraction
+            )
+            index = layout.characterIndexForGlyph(at: glyph)
+        } else {
+            index = characterIndexForInsertion(at: point)
+        }
+        guard let link = markdownLink(at: NSRange(location: index, length: 0)) else {
+            return super.menu(for: event)
+        }
+        let menu = NSMenu(title: "")
+        let edit = NSMenuItem(title: "Edit Link", action: #selector(editLinkFromContextMenu(_:)), keyEquivalent: "")
+        edit.target = self
+        edit.representedObject = link
+        menu.addItem(edit)
+        if let base = super.menu(for: event) {
+            menu.addItem(.separator())
+            for item in base.items {
+                guard let copy = item.copy() as? NSMenuItem else { continue }
+                menu.addItem(copy)
+            }
+        }
+        return menu
+    }
+
+    @objc private func editLinkFromContextMenu(_ sender: NSMenuItem) {
+        let existing = sender.representedObject as? MarkdownLinkMatch
+        presentLinkDialog(editing: existing)
+    }
+
+    /// Outlook-style Add/Edit Link dialog. Storage stays Markdown; WYSIWYG restyles after insert.
+    private func presentLinkDialog(editing existing: MarkdownLinkMatch?) {
+        let selection = selectedRange()
+        let selected = (string as NSString).substring(with: selection)
         let alert = NSAlert()
-        alert.messageText = "Add Link"
-        alert.addButton(withTitle: "Add")
+        alert.messageText = existing == nil ? "Add Link" : "Edit Link"
+        alert.addButton(withTitle: existing == nil ? "Add" : "Save")
         alert.addButton(withTitle: "Cancel")
 
         // Frame-based accessory: an unconstrained NSStackView lets NSAlert crush empty fields.
@@ -398,7 +462,7 @@ final class MarkdownTextView: NSTextView {
         var y: CGFloat = 0
         let urlField = NSTextField(frame: NSRect(x: 0, y: y, width: width, height: fieldH))
         urlField.placeholderString = "https://…"
-        urlField.stringValue = ""
+        urlField.stringValue = existing?.url ?? ""
         urlField.cell?.wraps = false
         urlField.cell?.isScrollable = true
         y += fieldH + gap
@@ -408,7 +472,11 @@ final class MarkdownTextView: NSTextView {
         y += labelH + section
         let displayField = NSTextField(frame: NSRect(x: 0, y: y, width: width, height: fieldH))
         displayField.placeholderString = "Text to display"
-        displayField.stringValue = selected.isEmpty ? "" : selected
+        if let existing {
+            displayField.stringValue = existing.label
+        } else {
+            displayField.stringValue = selected.isEmpty ? "" : selected
+        }
         displayField.cell?.wraps = false
         displayField.cell?.isScrollable = true
         y += fieldH + gap
@@ -423,7 +491,8 @@ final class MarkdownTextView: NSTextView {
         accessory.addSubview(displayField)
         accessory.addSubview(displayLabel)
         alert.accessoryView = accessory
-        alert.window.initialFirstResponder = selected.isEmpty ? displayField : urlField
+        let focusURL = existing != nil || !selected.isEmpty
+        alert.window.initialFirstResponder = focusURL ? urlField : displayField
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let label = displayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -433,10 +502,35 @@ final class MarkdownTextView: NSTextView {
         let safeLabel = label.replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
         if target.contains(" "), !target.hasPrefix("<") { target = "<\(target)>" }
         let markdown = "[\(safeLabel)](\(target))"
-        insertText(markdown, replacementRange: range)
+        let replaceRange = existing?.range ?? selection
+        insertText(markdown, replacementRange: replaceRange)
         let inserted = (markdown as NSString).length
-        setSelectedRange(NSRange(location: range.location + inserted, length: 0))
+        setSelectedRange(NSRange(location: replaceRange.location + inserted, length: 0))
         coordinator?.restyle()
+    }
+
+    /// Finds a Markdown `[label](url)` whose full span contains `range` (caret or selection).
+    private func markdownLink(at range: NSRange) -> MarkdownLinkMatch? {
+        let ns = string as NSString
+        let all = NSRange(location: 0, length: ns.length)
+        guard all.length > 0 else { return nil }
+        let pattern = try! NSRegularExpression(pattern: #"\[([^\]\n]+)\]\(([^)\s]+)\)"#)
+        let probe = range.length == 0
+            ? NSRange(location: min(range.location, max(all.length - 1, 0)), length: all.length == 0 ? 0 : 1)
+            : range
+        for match in pattern.matches(in: string, range: all) {
+            if NSIntersectionRange(match.range, probe).length > 0
+                || (range.length == 0 && range.location >= match.range.location
+                    && range.location <= NSMaxRange(match.range))
+            {
+                return MarkdownLinkMatch(
+                    range: match.range,
+                    label: ns.substring(with: match.range(at: 1)),
+                    url: ns.substring(with: match.range(at: 2))
+                )
+            }
+        }
+        return nil
     }
 
     /// Wraps the selection in `marker`, or puts the caret between a new pair.
