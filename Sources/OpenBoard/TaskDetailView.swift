@@ -166,9 +166,7 @@ struct TaskDetailView: View {
                     MarkdownEditor(
                         text: $draft.notes,
                         placeholder: "Add notes…",
-                        title: "Notes",
-                        showsSaveButton: draft.notes != task.notes,
-                        onSave: saveText
+                        title: "Notes"
                     ) { isFocused in
                         if !isFocused { saveText() }
                     }
@@ -460,7 +458,7 @@ private struct GlassPicker<Value: Hashable, Options: View, Current: View>: View 
     }
 }
 
-/// ✓ beside a title or notes with unsaved typing.
+/// ✓ beside a title with unsaved typing. Notes autosave without a button.
 struct SaveTextButton: View {
     let action: () -> Void
 

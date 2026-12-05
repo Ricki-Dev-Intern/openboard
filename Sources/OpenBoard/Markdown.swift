@@ -17,9 +17,6 @@ struct MarkdownEditor: View {
     var title: String? = nil
     /// When false, only the WYSIWYG field shows (no format toggle or tools).
     var showsFormatBar = true
-    /// Shows a ✓ next to the format toggle while title/notes typing is unsaved.
-    var showsSaveButton = false
-    var onSave: () -> Void = {}
     /// Called when the editor gains (true) or loses (false) the keyboard.
     var onFocusChange: (Bool) -> Void = { _ in }
 
@@ -30,15 +27,12 @@ struct MarkdownEditor: View {
     var body: some View {
         // Header chrome (label + A+pen) sits in the top corners; a hairline separates it from the editor.
         VStack(alignment: .leading, spacing: 0) {
-            if title != nil || showsFormatBar || showsSaveButton {
+            if title != nil || showsFormatBar {
                 HStack(spacing: 4) {
                     if let title {
                         Text(title)
                     }
                     Spacer(minLength: 0)
-                    if showsSaveButton {
-                        SaveTextButton(action: onSave)
-                    }
                     if showsFormatBar {
                         if formatExpanded {
                             MarkdownFormatTools(bridge: bridge)
