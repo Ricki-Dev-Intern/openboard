@@ -20,6 +20,15 @@ enum SettingKey {
     static let listShowDue = "listShowDue"
     static let listShowLabels = "listShowLabels"
     static let listShowModule = "listShowModule"
+    /// Preferred list column widths (points); Name also auto-grows to fill the page.
+    static let listWidthName = "listWidthName"
+    static let listWidthID = "listWidthID"
+    static let listWidthType = "listWidthType"
+    static let listWidthStatus = "listWidthStatus"
+    static let listWidthPriority = "listWidthPriority"
+    static let listWidthDue = "listWidthDue"
+    static let listWidthLabels = "listWidthLabels"
+    static let listWidthModule = "listWidthModule"
     static let showBacklogColumn = "showBacklogColumn"
     static let workLayout = "workLayout"
     static let doneWindow = "doneWindow"
@@ -61,6 +70,14 @@ enum SettingKey {
             listShowDue: true,
             listShowLabels: true,
             listShowModule: true,
+            listWidthName: ListColumnWidth.nameDefault,
+            listWidthID: ListColumnWidth.idDefault,
+            listWidthType: ListColumnWidth.typeDefault,
+            listWidthStatus: ListColumnWidth.statusDefault,
+            listWidthPriority: ListColumnWidth.priorityDefault,
+            listWidthDue: ListColumnWidth.dueDefault,
+            listWidthLabels: ListColumnWidth.labelsDefault,
+            listWidthModule: ListColumnWidth.moduleDefault,
             showBacklogColumn: true,
             workLayout: WorkLayout.kanban.rawValue,
             doneWindow: DoneWindow.month.rawValue,
@@ -214,6 +231,27 @@ enum WorkLayout: String, CaseIterable, Identifiable {
         case .list: "list.bullet"
         }
     }
+}
+
+/// Defaults and clamps for List column widths (persisted in `SettingKey.listWidth*`).
+enum ListColumnWidth {
+    static let nameDefault = 220.0
+    static let idDefault = 72.0
+    static let typeDefault = 36.0
+    static let statusDefault = 120.0
+    static let priorityDefault = 92.0
+    static let dueDefault = 108.0
+    static let labelsDefault = 160.0
+    static let moduleDefault = 128.0
+
+    static let nameRange = 140.0...2_400.0
+    static let idRange = 56.0...160.0
+    static let typeRange = 28.0...64.0
+    static let statusRange = 80.0...240.0
+    static let priorityRange = 72.0...180.0
+    static let dueRange = 72.0...180.0
+    static let labelsRange = 96.0...320.0
+    static let moduleRange = 80.0...240.0
 }
 
 /// Board cards drawn solid, or as Liquid Glass over the lane.
