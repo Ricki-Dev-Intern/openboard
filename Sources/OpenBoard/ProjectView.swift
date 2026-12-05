@@ -349,6 +349,8 @@ struct ListLayoutView: View {
         let layout = columns
         // GeometryReader takes the page width so the grid can span when the window is wider than
         // the preferred columns; a dual-axis ScrollView alone sizes to content.
+        // Pin scroll content to the top-leading corner: a bi-axis ScrollView otherwise centers
+        // short content, which left a void under the page header when the window was tall.
         GeometryReader { geometry in
             let rowWidth = layout.spanningWidth(pageWidth: geometry.size.width)
             ScrollView([.horizontal, .vertical]) {
@@ -382,11 +384,17 @@ struct ListLayoutView: View {
                     }
                 }
                 .frame(width: rowWidth, alignment: .leading)
+                .frame(
+                    minWidth: geometry.size.width,
+                    minHeight: geometry.size.height,
+                    alignment: .topLeading
+                )
                 .padding(.bottom, 12)
             }
             .scrollIndicators(.automatic)
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear(perform: syncLiveWidthsFromStorage)
         .onChange(of: storedWidthName) { _, _ in syncLiveWidthsFromStorage() }
         .onChange(of: storedWidthID) { _, _ in syncLiveWidthsFromStorage() }
