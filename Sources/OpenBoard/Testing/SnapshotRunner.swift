@@ -175,8 +175,8 @@ enum SnapshotRunner {
         try? await Task.sleep(for: .milliseconds(600))
     }
 
-    /// The task panel's notes with the caret on one line: that line shows its Markdown, the others
-    /// show formatted. Logs a `MARKDOWN` line and saves `notes-editing-light/dark.png`.
+    /// The task panel's notes while focused: markers stay hidden (WYSIWYG). Logs a `MARKDOWN` line
+    /// and saves `notes-editing-light/dark.png`.
     private static func captureLivePreview(model: AppModel, window: NSWindow, output: URL) async {
         guard let project = model.projects.first,
               let task = model.tasks(forProject: project.id).first(where: { $0.notes.contains("Pick a photo") })
@@ -202,7 +202,7 @@ enum SnapshotRunner {
         let hidden = notes.textStorage.map { storage in
             (0..<storage.length).filter { storage.attribute(.markdownHidden, at: $0, effectiveRange: nil) != nil }.count
         } ?? 0
-        log("MARKDOWN caret on 'Pick a photo' -> focused \(notes.isFocused), \((notes.string as NSString).length) characters, hidden elsewhere \(hidden), editors \(editors(in: content).count)")
+        log("MARKDOWN caret on 'Pick a photo' -> focused \(notes.isFocused), \((notes.string as NSString).length) characters, hidden markers \(hidden), editors \(editors(in: content).count)")
         // ```java``` on one line reads as inline code: backticks hidden, the word in code type.
         let sample = NSTextStorage(string: "```java```")
         MarkdownStyler.style(sample, active: nil)

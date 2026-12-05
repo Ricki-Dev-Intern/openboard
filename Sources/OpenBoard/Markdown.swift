@@ -1,22 +1,21 @@
 import AppKit
 import SwiftUI
 
-/// Notes and descriptions are Markdown, edited the way Obsidian's Live Preview does it: the line with
-/// the caret shows its Markdown characters, every other line (and every line once the editor loses
-/// focus) shows formatted, with the characters hidden.
+/// Notes and descriptions are Markdown under the hood, shown as WYSIWYG: markers (`**`, `- `,
+/// `[text](url)`, …) stay hidden and you see the effect (bold, bullets, clickable links) while typing.
+/// Storage is still plain Markdown, so export, CLI, MCP, and older builds keep working.
 ///
 /// Covered: `#` headings, `-`/`*`/`+` bullets, numbered lists, `- [ ]` and `- [x]` checklists, `>`
 /// quotes, fenced code, `---` rules, and inline **bold**, *italic*, `code`, ~~strikethrough~~, and
 /// [links](https://example.com). A Teams-style format toggle (top-right) reveals Bold, Bullets, and
-/// Link; ⌘B / ⌘I still wrap the selection. Storage stays plain Markdown, so existing notes keep
-/// every character.
+/// Link; ⌘B / ⌘I still wrap the selection.
 struct MarkdownEditor: View {
     @Binding var text: String
     var placeholder = ""
     /// Section label on the left of the header row (e.g. "Notes"). Uses the same body font as
     /// Status / Type / Priority so the Notes block matches the property list above it.
     var title: String? = nil
-    /// When false, only the Live Preview field shows (no format toggle or tools).
+    /// When false, only the WYSIWYG field shows (no format toggle or tools).
     var showsFormatBar = true
     /// Shows a ✓ next to the format toggle while title/notes typing is unsaved.
     var showsSaveButton = false
@@ -43,11 +42,6 @@ struct MarkdownEditor: View {
                     if showsFormatBar {
                         if formatExpanded {
                             MarkdownFormatTools(bridge: bridge)
-                            Text("Markdown")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .help(Self.markdownHelp)
-                                .layoutPriority(-1)
                         }
                         FormatToggleButton(isExpanded: formatExpanded) {
                             formatExpanded.toggle()
@@ -70,9 +64,6 @@ struct MarkdownEditor: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
-
-    private static let markdownHelp =
-        "Notes stay Markdown under the hood — bold, lists, and links keep working in export, CLI, and older builds."
 }
 
 /// Holds the AppKit text view so the SwiftUI format controls can run Bold / Bullets / Link.
@@ -153,7 +144,7 @@ private struct FormatBarButton: View {
     }
 }
 
-/// AppKit Live Preview field used by `MarkdownEditor`.
+/// AppKit WYSIWYG field used by `MarkdownEditor` (Markdown storage, visual rendering).
 private struct MarkdownTextEditor: NSViewRepresentable {
     @Binding var text: String
     var placeholder = ""
@@ -240,8 +231,6 @@ private struct MarkdownTextEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate, NSLayoutManagerDelegate {
         var parent: MarkdownTextEditor
         weak var view: MarkdownTextView?
-        /// The paragraphs shown as raw Markdown: those under the selection while the editor is focused.
-        private var activeRange: NSRange?
 
         init(_ parent: MarkdownTextEditor) { self.parent = parent }
 
@@ -251,25 +240,14 @@ private struct MarkdownTextEditor: NSViewRepresentable {
             restyle()
         }
 
-        func textViewDidChangeSelection(_ notification: Notification) {
-            guard let view else { return }
-            if currentActiveRange(view) != activeRange { restyle() }
-        }
-
         func focusChanged(_ isFocused: Bool) {
-            restyle()
             parent.onFocusChange(isFocused)
         }
 
-        private func currentActiveRange(_ view: MarkdownTextView) -> NSRange? {
-            guard view.isFocused else { return nil }
-            return (view.string as NSString).paragraphRange(for: view.selectedRange())
-        }
-
+        /// Always hide markers (`active: nil`) so Notes stay WYSIWYG while focused.
         func restyle() {
             guard let view, let storage = view.textStorage else { return }
-            activeRange = currentActiveRange(view)
-            MarkdownStyler.style(storage, active: activeRange)
+            MarkdownStyler.style(storage, active: nil)
             if let layout = view.layoutManager {
                 let all = NSRange(location: 0, length: storage.length)
                 layout.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
@@ -545,16 +523,16 @@ final class MarkdownTextView: NSTextView {
 }
 
 extension NSAttributedString.Key {
-    /// A Markdown character drawn with no width while its line isn't being edited.
+    /// A Markdown character drawn with no width (WYSIWYG; storage still holds the raw marker).
     static let markdownHidden = NSAttributedString.Key("OAMarkdownHidden")
-    /// A list marker drawn as this symbol (a bullet, a box) while its line isn't being edited.
+    /// A list marker drawn as this symbol (a bullet, a box) instead of `-` / `- [ ]`.
     static let markdownSymbol = NSAttributedString.Key("OAMarkdownSymbol")
     /// The number of the code block a line belongs to, its fence lines included.
     static let markdownCodeBlock = NSAttributedString.Key("OAMarkdownCodeBlock")
 }
 
-/// Sets the attributes Live Preview needs: styles everywhere, and hidden characters and symbols on
-/// lines outside `active`.
+/// Sets WYSIWYG attributes: styles everywhere, and hidden characters / list symbols on lines outside
+/// `active`. Pass `active: nil` (the Notes editor does) to hide markers on every line.
 enum MarkdownStyler {
     static let bodyFont = NSFont.systemFont(ofSize: NSFont.systemFontSize + 1)
     static let codeFont = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
