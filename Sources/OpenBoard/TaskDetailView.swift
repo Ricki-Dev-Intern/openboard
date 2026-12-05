@@ -162,7 +162,7 @@ struct TaskDetailView: View {
                 }
 
                 GlassGroup {
-                    // Notes title matches Status/Type/Priority (body); format tools sit top-right behind A+pen.
+                    // Notes label + A+pen in the top corners; hairline under the header; editor top-leading.
                     MarkdownEditor(
                         text: $draft.notes,
                         placeholder: "Add notes…",
@@ -172,8 +172,11 @@ struct TaskDetailView: View {
                     ) { isFocused in
                         if !isFocused { saveText() }
                     }
-                    .frame(minHeight: 150)
-                    .padding(12)
+                    .frame(minHeight: 150, alignment: .topLeading)
+                    // Less padding above the header so label/toggle sit in the card’s top corners.
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .padding(.bottom, 12)
                 }
 
                 GlassGroup {
