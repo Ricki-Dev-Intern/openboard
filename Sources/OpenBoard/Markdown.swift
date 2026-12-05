@@ -397,8 +397,8 @@ final class MarkdownTextView: NSTextView {
         // Bottom → top (AppKit y grows upward): URL field, URL label, Display field, Display label.
         var y: CGFloat = 0
         let urlField = NSTextField(frame: NSRect(x: 0, y: y, width: width, height: fieldH))
-        urlField.placeholderString = "https://"
-        urlField.stringValue = "https://"
+        urlField.placeholderString = "https://…"
+        urlField.stringValue = ""
         urlField.cell?.wraps = false
         urlField.cell?.isScrollable = true
         y += fieldH + gap
@@ -429,7 +429,6 @@ final class MarkdownTextView: NSTextView {
         let label = displayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         var target = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty, !target.isEmpty else { return }
-        if target == "https://" { return }
         // Escape Markdown link metacharacters lightly so the note stays valid text.
         let safeLabel = label.replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
         if target.contains(" "), !target.hasPrefix("<") { target = "<\(target)>" }
