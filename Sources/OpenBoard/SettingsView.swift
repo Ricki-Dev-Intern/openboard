@@ -251,6 +251,27 @@ struct CardPropertyToggles: View {
     }
 }
 
+/// Show/hide built-in columns in the list grid (Name stays).
+struct ListColumnToggles: View {
+    @AppStorage(SettingKey.listShowID) private var showsID = true
+    @AppStorage(SettingKey.listShowType) private var showsType = true
+    @AppStorage(SettingKey.listShowStatus) private var showsStatus = true
+    @AppStorage(SettingKey.listShowPriority) private var showsPriority = true
+    @AppStorage(SettingKey.listShowDue) private var showsDue = true
+    @AppStorage(SettingKey.listShowLabels) private var showsLabels = true
+    @AppStorage(SettingKey.listShowModule) private var showsModule = true
+
+    var body: some View {
+        Toggle("ID", isOn: $showsID)
+        Toggle("Type", isOn: $showsType)
+        Toggle("Status", isOn: $showsStatus)
+        Toggle("Priority", isOn: $showsPriority)
+        Toggle("Due date", isOn: $showsDue)
+        Toggle("Labels", isOn: $showsLabels)
+        Toggle("Module", isOn: $showsModule)
+    }
+}
+
 private struct BoardSettings: View {
     @AppStorage(SettingKey.doneWindow) private var doneWindow: DoneWindow = .month
     @AppStorage(SettingKey.showBacklogColumn) private var showsBacklog = true
