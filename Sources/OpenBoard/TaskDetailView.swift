@@ -162,20 +162,17 @@ struct TaskDetailView: View {
                 }
 
                 GlassGroup {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Notes")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            if draft.notes != task.notes { SaveTextButton(action: saveText) }
-                        }
-                        .frame(minHeight: 24)
-                        // Live Preview + format bar: Bold / Bullets / Link insert Markdown; storage stays Markdown.
-                        MarkdownEditor(text: $draft.notes, placeholder: "Add notes…") { isFocused in
-                            if !isFocused { saveText() }
-                        }
-                        .frame(minHeight: 150)
+                    // Notes title matches Status/Type/Priority (body); format tools sit top-right behind A+pen.
+                    MarkdownEditor(
+                        text: $draft.notes,
+                        placeholder: "Add notes…",
+                        title: "Notes",
+                        showsSaveButton: draft.notes != task.notes,
+                        onSave: saveText
+                    ) { isFocused in
+                        if !isFocused { saveText() }
                     }
+                    .frame(minHeight: 150)
                     .padding(12)
                 }
 
@@ -461,7 +458,7 @@ private struct GlassPicker<Value: Hashable, Options: View, Current: View>: View 
 }
 
 /// ✓ beside a title or notes with unsaved typing.
-private struct SaveTextButton: View {
+struct SaveTextButton: View {
     let action: () -> Void
 
     var body: some View {
