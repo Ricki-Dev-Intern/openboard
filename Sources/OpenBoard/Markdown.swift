@@ -29,7 +29,8 @@ struct MarkdownEditor: View {
     @ViewState private var formatExpanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // Header chrome (label + A+pen) sits in the top corners; a hairline separates it from the editor.
+        VStack(alignment: .leading, spacing: 0) {
             if title != nil || showsFormatBar || showsSaveButton {
                 HStack(spacing: 4) {
                     if let title {
@@ -56,8 +57,17 @@ struct MarkdownEditor: View {
                 .frame(minHeight: 24)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(title.map { "\($0) formatting" } ?? "Notes formatting")
+
+                // Light hairline under the header row — chrome above, notes content below.
+                Rectangle()
+                    .fill(Color.primary.opacity(0.12))
+                    .frame(height: 1)
+                    .padding(.top, 4)
             }
+            // Top-leading content (not vertically centered in the tall Notes box).
             MarkdownTextEditor(text: $text, placeholder: placeholder, bridge: bridge, onFocusChange: onFocusChange)
+                .padding(.top, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
@@ -78,13 +88,16 @@ private struct FormatToggleButton: View {
     var body: some View {
         Button(action: action) {
             // A with a small pencil — reads like Teams' format toggle; glass circle matches panel chrome.
-            ZStack(alignment: .bottomTrailing) {
+            // Pencil badge sits low-right, so nudge the composite up/left for optical center in the circle.
+            ZStack {
                 Text("A")
                     .font(.system(size: 12, weight: .semibold))
+                    .offset(x: -1.5, y: -1.5)
                 Image(systemName: "pencil")
-                    .font(.system(size: 7, weight: .bold))
-                    .offset(x: 5, y: 3)
+                    .font(.system(size: 6.5, weight: .bold))
+                    .offset(x: 4.5, y: 3.5)
             }
+            .offset(x: -0.5, y: -1)
             .foregroundStyle(isExpanded ? Color.accentColor : Color.primary)
             .frame(width: 26, height: 26)
             .contentShape(Circle())
@@ -166,11 +179,12 @@ private struct MarkdownTextEditor: NSViewRepresentable {
         view.drawsBackground = false
         view.isAutomaticQuoteSubstitutionEnabled = false
         view.isAutomaticDashSubstitutionEnabled = false
-        view.textContainerInset = NSSize(width: 0, height: 2)
+        // Small top inset so “Add notes…” sits at the top-left of the content area (not centered).
+        view.textContainerInset = NSSize(width: 0, height: 0)
         view.textContainer?.lineFragmentPadding = 0
         view.isVerticallyResizable = true
         view.isHorizontallyResizable = false
-        view.autoresizingMask = [.width]
+        view.autoresizingMask = [.width, .height]
         view.minSize = NSSize(width: 0, height: 0)
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.placeholder = placeholder
@@ -189,15 +203,21 @@ private struct MarkdownTextEditor: NSViewRepresentable {
         return scroll
     }
 
-    /// As tall as its text, so a note grows instead of scrolling inside its box (a `frame` can still cap it).
+    /// Grows with its text, but also fills a taller proposal so empty notes stay top-aligned in the Notes box
+    /// (a short document view inside a tall `NSScrollView` would otherwise sit vertically centered).
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
         guard let view = scroll.documentView as? NSTextView, let layout = view.layoutManager, let container = view.textContainer,
               let width = proposal.width, width > 0
         else { return nil }
         container.size = NSSize(width: width - view.textContainerInset.width * 2, height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
-        let height = layout.usedRect(for: container).height + view.textContainerInset.height * 2 + 6
-        return CGSize(width: width, height: ceil(height))
+        let contentHeight = layout.usedRect(for: container).height + view.textContainerInset.height * 2 + 6
+        let height = max(ceil(contentHeight), proposal.height.map(ceil) ?? ceil(contentHeight))
+        let size = CGSize(width: width, height: height)
+        // Keep the text view as tall as the scroll clip so the caret / placeholder stay at the top.
+        view.minSize = NSSize(width: 0, height: height)
+        view.frame.size = size
+        return size
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {

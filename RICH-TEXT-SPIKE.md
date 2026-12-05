@@ -5,11 +5,11 @@ This fork keeps OpenBoard’s notes as **Markdown** (same as upstream). Nothing 
 ## What you’ll see in the app
 
 1. Open a work item (click a card or row).
-2. In **Notes**, click the **A✎** button (top-right, opposite the Notes label) to show formatting:
+2. In **Notes**, the label sits top-left and the **A✎** format toggle top-right (hairline under that row). Click **A✎** to show formatting:
    - **B** — bold the selection (or ⌘B)
    - **≡** (bullet list) — turn selected lines into `-` bullets (click again to remove)
    - **Link** — enter link text + `https://…`; inserts `[text](url)` Markdown
-3. Click **A✎** again to hide the tools. The Notes label matches Status / Type / Priority size.
+3. Click **A✎** again to hide the tools. Placeholder / typing starts at the top-left of the content area.
 4. When you click away, Markdown markers hide and the note looks formatted (same Live Preview behavior as before).
 5. ⌘-click a link in the note to open it in your browser.
 
