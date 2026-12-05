@@ -237,7 +237,8 @@ private struct MarkdownTextEditor: NSViewRepresentable {
 }
 
 final class MarkdownTextView: NSTextView {
-    weak var coordinator: MarkdownTextEditor.Coordinator?
+    // fileprivate: Coordinator is private to this file; default internal fails outside the type.
+    fileprivate weak var coordinator: MarkdownTextEditor.Coordinator?
     var placeholder = "" { didSet { needsDisplay = true } }
     private(set) var isFocused = false
 
