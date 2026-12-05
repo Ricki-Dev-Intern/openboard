@@ -3,6 +3,10 @@ import SwiftUI
 
 /// AppKit hit target for a list column divider. SwiftUI `DragGesture` inside a `ScrollView` loses
 /// the drag to scrolling; this view tracks `mouseDragged` directly so resize stays reliable.
+///
+/// Live width updates use **window** X (not view-local). Converting into the handle's bounds while
+/// the handle itself slides with the column creates a feedback loop and reads as jitter. UserDefaults
+/// persistence is deferred to mouse-up via `onCommit` so mid-drag layout isn't fighting disk I/O.
 struct ListColumnDividerHandle: NSViewRepresentable {
     static let hitWidth: CGFloat = 12
 
@@ -11,6 +15,8 @@ struct ListColumnDividerHandle: NSViewRepresentable {
     var isResizable: Bool = true
     /// Resting opacity of the 1pt rule (hover/drag raise it).
     var lineOpacity: CGFloat = 0.4
+    /// Called once when the drag ends (persist widths here). Live `width` still updates during drag.
+    var onCommit: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -40,9 +46,22 @@ struct ListColumnDividerHandle: NSViewRepresentable {
             view.range = parent.range
             view.isResizable = parent.isResizable
             view.lineOpacity = parent.lineOpacity
-            view.currentWidth = parent.width
+            // While dragging, the handle owns width; overwriting from SwiftUI mid-drag reintroduces jitter.
+            if !view.isDragging {
+                view.currentWidth = parent.width
+            }
             view.onWidthChange = { [weak self] value in
-                self?.parent.width = value
+                guard let self else { return }
+                // Skip no-ops so SwiftUI doesn't rebuild the list on every identical event.
+                if abs(self.parent.width - value) < 0.5 { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    self.parent.width = value
+                }
+            }
+            view.onDragEnded = { [weak self] in
+                self?.parent.onCommit?()
             }
         }
     }
@@ -53,10 +72,17 @@ struct ListColumnDividerHandle: NSViewRepresentable {
         var lineOpacity: CGFloat = 0.28
         var currentWidth: Double = 0
         var onWidthChange: ((Double) -> Void)?
+        var onDragEnded: (() -> Void)?
 
         private var dragStartWidth: Double?
-        private var dragStartX: CGFloat?
+        /// Window-space X at mouseDown — stable while the handle slides with the column.
+        private var dragStartWindowX: CGFloat?
         private var isHovered = false
+        /// Coalesce SwiftUI publishes to roughly one per display refresh.
+        private var pendingPublish: Double?
+        private var publishScheduled = false
+
+        var isDragging: Bool { dragStartWidth != nil }
 
         override var isFlipped: Bool { true }
 
@@ -99,7 +125,7 @@ struct ListColumnDividerHandle: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             guard isResizable else { return }
             dragStartWidth = currentWidth
-            dragStartX = convert(event.locationInWindow, from: nil).x
+            dragStartWindowX = event.locationInWindow.x
             window?.disableCursorRects()
             NSCursor.resizeLeftRight.set()
             needsDisplay = true
@@ -108,20 +134,46 @@ struct ListColumnDividerHandle: NSViewRepresentable {
         override func mouseDragged(with event: NSEvent) {
             guard isResizable,
                   let startWidth = dragStartWidth,
-                  let startX = dragStartX
+                  let startWindowX = dragStartWindowX
             else { return }
-            let x = convert(event.locationInWindow, from: nil).x
-            let next = (startWidth + Double(x - startX)).clamped(to: range)
+            // Window X is independent of the handle moving as the column grows/shrinks.
+            let delta = Double(event.locationInWindow.x - startWindowX)
+            let next = (startWidth + delta).clamped(to: range).rounded()
+            guard abs(next - currentWidth) >= 0.5 else { return }
             currentWidth = next
-            onWidthChange?(next)
+            schedulePublish(next)
             needsDisplay = true
         }
 
         override func mouseUp(with event: NSEvent) {
+            let wasDragging = dragStartWidth != nil
+            // Flush any coalesced width before commit so persistence matches the visible size.
+            if let pending = pendingPublish {
+                pendingPublish = nil
+                publishScheduled = false
+                onWidthChange?(pending)
+            }
             dragStartWidth = nil
-            dragStartX = nil
+            dragStartWindowX = nil
             window?.enableCursorRects()
             needsDisplay = true
+            if wasDragging {
+                onDragEnded?()
+            }
+        }
+
+        private func schedulePublish(_ value: Double) {
+            pendingPublish = value
+            guard !publishScheduled else { return }
+            publishScheduled = true
+            // Next run-loop turn ≈ one frame; collapses bursts of mouseDragged into one SwiftUI update.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.publishScheduled = false
+                guard let pending = self.pendingPublish else { return }
+                self.pendingPublish = nil
+                self.onWidthChange?(pending)
+            }
         }
 
         override func draw(_ dirtyRect: NSRect) {

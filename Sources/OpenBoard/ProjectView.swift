@@ -277,13 +277,16 @@ private struct ListColumnDivider: View {
     var range: ClosedRange<Double>
     /// When false, draw the rule only (row cells); header dividers take the drag.
     var isResizable: Bool = true
+    /// Persist live widths to UserDefaults when the drag ends (header only).
+    var onCommit: (() -> Void)? = nil
 
     var body: some View {
         ListColumnDividerHandle(
             width: $width,
             range: range,
             isResizable: isResizable,
-            lineOpacity: isResizable ? 0.45 : 0.34
+            lineOpacity: isResizable ? 0.45 : 0.34,
+            onCommit: onCommit
         )
         .frame(width: ListGrid.divider)
         .frame(minHeight: 22)
@@ -303,14 +306,24 @@ struct ListLayoutView: View {
     @AppStorage(SettingKey.listShowDue) private var showsDue = true
     @AppStorage(SettingKey.listShowLabels) private var showsLabels = true
     @AppStorage(SettingKey.listShowModule) private var showsModule = true
-    @AppStorage(SettingKey.listWidthName) private var widthName = ListColumnWidth.nameDefault
-    @AppStorage(SettingKey.listWidthID) private var widthID = ListColumnWidth.idDefault
-    @AppStorage(SettingKey.listWidthType) private var widthType = ListColumnWidth.typeDefault
-    @AppStorage(SettingKey.listWidthStatus) private var widthStatus = ListColumnWidth.statusDefault
-    @AppStorage(SettingKey.listWidthPriority) private var widthPriority = ListColumnWidth.priorityDefault
-    @AppStorage(SettingKey.listWidthDue) private var widthDue = ListColumnWidth.dueDefault
-    @AppStorage(SettingKey.listWidthLabels) private var widthLabels = ListColumnWidth.labelsDefault
-    @AppStorage(SettingKey.listWidthModule) private var widthModule = ListColumnWidth.moduleDefault
+    // Persisted widths — written on drag end so mid-drag layout doesn't thrash UserDefaults.
+    @AppStorage(SettingKey.listWidthName) private var storedWidthName = ListColumnWidth.nameDefault
+    @AppStorage(SettingKey.listWidthID) private var storedWidthID = ListColumnWidth.idDefault
+    @AppStorage(SettingKey.listWidthType) private var storedWidthType = ListColumnWidth.typeDefault
+    @AppStorage(SettingKey.listWidthStatus) private var storedWidthStatus = ListColumnWidth.statusDefault
+    @AppStorage(SettingKey.listWidthPriority) private var storedWidthPriority = ListColumnWidth.priorityDefault
+    @AppStorage(SettingKey.listWidthDue) private var storedWidthDue = ListColumnWidth.dueDefault
+    @AppStorage(SettingKey.listWidthLabels) private var storedWidthLabels = ListColumnWidth.labelsDefault
+    @AppStorage(SettingKey.listWidthModule) private var storedWidthModule = ListColumnWidth.moduleDefault
+    // Live widths drive layout during drag; stay in memory until commit.
+    @ViewState private var widthName = ListColumnWidth.nameDefault
+    @ViewState private var widthID = ListColumnWidth.idDefault
+    @ViewState private var widthType = ListColumnWidth.typeDefault
+    @ViewState private var widthStatus = ListColumnWidth.statusDefault
+    @ViewState private var widthPriority = ListColumnWidth.priorityDefault
+    @ViewState private var widthDue = ListColumnWidth.dueDefault
+    @ViewState private var widthLabels = ListColumnWidth.labelsDefault
+    @ViewState private var widthModule = ListColumnWidth.moduleDefault
 
     private var preferredName: CGFloat { widthName.clamped(to: ListColumnWidth.nameRange) }
     private var preferredID: CGFloat { widthID.clamped(to: ListColumnWidth.idRange) }
@@ -358,7 +371,8 @@ struct ListLayoutView: View {
                             widthPriority: $widthPriority,
                             widthDue: $widthDue,
                             widthLabels: $widthLabels,
-                            widthModule: $widthModule
+                            widthModule: $widthModule,
+                            onCommit: persistLiveWidths
                         )
                         .padding(.horizontal, ListGrid.rowInset)
                         .padding(.vertical, 6)
@@ -373,9 +387,40 @@ struct ListLayoutView: View {
             .scrollIndicators(.automatic)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear(perform: syncLiveWidthsFromStorage)
+        .onChange(of: storedWidthName) { _, _ in syncLiveWidthsFromStorage() }
+        .onChange(of: storedWidthID) { _, _ in syncLiveWidthsFromStorage() }
+        .onChange(of: storedWidthType) { _, _ in syncLiveWidthsFromStorage() }
+        .onChange(of: storedWidthStatus) { _, _ in syncLiveWidthsFromStorage() }
+        .onChange(of: storedWidthPriority) { _, _ in syncLiveWidthsFromStorage() }
+        .onChange(of: storedWidthDue) { _, _ in syncLiveWidthsFromStorage() }
+        .onChange(of: storedWidthLabels) { _, _ in syncLiveWidthsFromStorage() }
+        .onChange(of: storedWidthModule) { _, _ in syncLiveWidthsFromStorage() }
         .onDeleteCommand {
             if let task = model.selectedTask { model.requestDelete(task) }
         }
+    }
+
+    private func syncLiveWidthsFromStorage() {
+        widthName = storedWidthName.clamped(to: ListColumnWidth.nameRange)
+        widthID = storedWidthID.clamped(to: ListColumnWidth.idRange)
+        widthType = storedWidthType.clamped(to: ListColumnWidth.typeRange)
+        widthStatus = storedWidthStatus.clamped(to: ListColumnWidth.statusRange)
+        widthPriority = storedWidthPriority.clamped(to: ListColumnWidth.priorityRange)
+        widthDue = storedWidthDue.clamped(to: ListColumnWidth.dueRange)
+        widthLabels = storedWidthLabels.clamped(to: ListColumnWidth.labelsRange)
+        widthModule = storedWidthModule.clamped(to: ListColumnWidth.moduleRange)
+    }
+
+    private func persistLiveWidths() {
+        storedWidthName = widthName.clamped(to: ListColumnWidth.nameRange)
+        storedWidthID = widthID.clamped(to: ListColumnWidth.idRange)
+        storedWidthType = widthType.clamped(to: ListColumnWidth.typeRange)
+        storedWidthStatus = widthStatus.clamped(to: ListColumnWidth.statusRange)
+        storedWidthPriority = widthPriority.clamped(to: ListColumnWidth.priorityRange)
+        storedWidthDue = widthDue.clamped(to: ListColumnWidth.dueRange)
+        storedWidthLabels = widthLabels.clamped(to: ListColumnWidth.labelsRange)
+        storedWidthModule = widthModule.clamped(to: ListColumnWidth.moduleRange)
     }
 }
 
@@ -435,38 +480,39 @@ private struct ListColumnHeader: View {
     @Binding var widthDue: Double
     @Binding var widthLabels: Double
     @Binding var widthModule: Double
+    var onCommit: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
             headerCell("Name", width: columns.name, alignment: .leading)
-            ListColumnDivider(width: $widthName, range: ListColumnWidth.nameRange)
+            ListColumnDivider(width: $widthName, range: ListColumnWidth.nameRange, onCommit: onCommit)
             if columns.showsID {
                 headerCell("ID", width: columns.id, alignment: .leading)
-                ListColumnDivider(width: $widthID, range: ListColumnWidth.idRange)
+                ListColumnDivider(width: $widthID, range: ListColumnWidth.idRange, onCommit: onCommit)
             }
             if columns.showsType {
                 headerCell("Type", width: columns.type, alignment: .center)
-                ListColumnDivider(width: $widthType, range: ListColumnWidth.typeRange)
+                ListColumnDivider(width: $widthType, range: ListColumnWidth.typeRange, onCommit: onCommit)
             }
             if columns.showsStatus {
                 headerCell("Status", width: columns.status, alignment: .leading)
-                ListColumnDivider(width: $widthStatus, range: ListColumnWidth.statusRange)
+                ListColumnDivider(width: $widthStatus, range: ListColumnWidth.statusRange, onCommit: onCommit)
             }
             if columns.showsPriority {
                 headerCell("Priority", width: columns.priority, alignment: .leading)
-                ListColumnDivider(width: $widthPriority, range: ListColumnWidth.priorityRange)
+                ListColumnDivider(width: $widthPriority, range: ListColumnWidth.priorityRange, onCommit: onCommit)
             }
             if columns.showsDue {
                 headerCell("Due", width: columns.due, alignment: .leading)
-                ListColumnDivider(width: $widthDue, range: ListColumnWidth.dueRange)
+                ListColumnDivider(width: $widthDue, range: ListColumnWidth.dueRange, onCommit: onCommit)
             }
             if columns.showsLabels {
                 headerCell("Labels", width: columns.labels, alignment: .leading)
-                ListColumnDivider(width: $widthLabels, range: ListColumnWidth.labelsRange)
+                ListColumnDivider(width: $widthLabels, range: ListColumnWidth.labelsRange, onCommit: onCommit)
             }
             if columns.showsModule {
                 headerCell("Module", width: columns.module, alignment: .leading)
-                ListColumnDivider(width: $widthModule, range: ListColumnWidth.moduleRange)
+                ListColumnDivider(width: $widthModule, range: ListColumnWidth.moduleRange, onCommit: onCommit)
             }
             Spacer(minLength: 0)
         }
