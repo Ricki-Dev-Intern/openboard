@@ -75,6 +75,7 @@ enum SnapshotRunner {
         await captureLivePreview(model: model, window: window, output: output)
         await checkOpenInSheet(model: model, window: window, output: output)
         await checkListColumnResize(model: model, window: window, output: output)
+        await checkListTopAlign(model: model, window: window, output: output)
 
         if let project = model.projects.first {
             model.destination = .project(project.id)
@@ -167,6 +168,53 @@ enum SnapshotRunner {
         )
         model.defaults.set(WorkLayout.kanban.rawValue, forKey: SettingKey.workLayout)
         try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// Opens List at a short and a tall content height and photographs both. Logs `LISTALIGN` with
+    /// how far the column-header divider sits below the content top (must stay small, not mid-pane).
+    private static func checkListTopAlign(model: AppModel, window: NSWindow, output: URL) async {
+        guard let project = model.projects.first else { return }
+        model.destination = .project(project.id)
+        model.projectTab = .workItems
+        model.selectedTaskID = nil
+        model.defaults.set(WorkLayout.list.rawValue, forKey: SettingKey.workLayout)
+        model.defaults.set(CardStyle.solid.rawValue, forKey: SettingKey.cardStyle)
+        try? await Task.sleep(for: .milliseconds(700))
+
+        let sizes: [(String, NSSize)] = [
+            ("short", NSSize(width: 1100, height: 520)),
+            ("tall", NSSize(width: 1100, height: 1000)),
+        ]
+        for (label, size) in sizes {
+            window.setContentSize(size)
+            window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for: .milliseconds(700))
+            for (mode, appearance) in modes {
+                NSApp.appearance = NSAppearance(named: appearance)
+                try? await Task.sleep(for: .milliseconds(400))
+                capture(window, to: output.appending(path: "list-top-align-\(label)-\(mode).png"))
+            }
+            NSApp.appearance = NSAppearance(named: .aqua)
+            try? await Task.sleep(for: .milliseconds(200))
+            let gap = listHeaderGap(in: window)
+            log("LISTALIGN \(label): header divider \(gap.map { "\($0) pt below content top" } ?? "not found")")
+        }
+
+        window.setContentSize(NSSize(width: 1500, height: 900))
+        model.defaults.set(WorkLayout.kanban.rawValue, forKey: SettingKey.workLayout)
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// Distance from the content view's top to the first list column divider (header row).
+    private static func listHeaderGap(in window: NSWindow) -> Int? {
+        guard let content = window.contentView else { return nil }
+        guard let handle = listResizeHandles(in: content).first else { return nil }
+        let top = handle.convert(CGPoint(x: handle.bounds.midX, y: handle.bounds.minY), to: content).y
+        // Content views are flipped in this app's hierarchy; fall back to distance from top either way.
+        if content.isFlipped {
+            return Int(top.rounded())
+        }
+        return Int((content.bounds.height - top - handle.bounds.height).rounded())
     }
 
     private static func listResizeHandles(in root: NSView?) -> [ListColumnDividerHandle.HandleView] {
