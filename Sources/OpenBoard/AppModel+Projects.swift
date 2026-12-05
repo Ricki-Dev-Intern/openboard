@@ -192,6 +192,84 @@ extension AppModel {
         reloadTasks()
     }
 
+    // MARK: Custom columns
+
+    @discardableResult
+    func createCustomField(named name: String, type: CustomFieldType, in project: Project) -> CustomField? {
+        let field = attempt { try store.createCustomField(projectId: project.id, name: name, fieldType: type) }
+        reloadTasks()
+        return field
+    }
+
+    func updateCustomField(_ field: CustomField) {
+        attempt { try store.updateCustomField(field: field) }
+        reloadTasks()
+    }
+
+    func deleteCustomField(_ field: CustomField) {
+        attempt { try store.deleteCustomField(id: field.id) }
+        reloadTasks()
+    }
+
+    @discardableResult
+    func createCustomFieldOption(named name: String, color: String, on field: CustomField) -> CustomFieldOption? {
+        let option = attempt { try store.createCustomFieldOption(fieldId: field.id, name: name, color: color) }
+        reloadTasks()
+        return option
+    }
+
+    func updateCustomFieldOption(_ option: CustomFieldOption) {
+        attempt { try store.updateCustomFieldOption(option: option) }
+        reloadTasks()
+    }
+
+    func deleteCustomFieldOption(_ option: CustomFieldOption) {
+        attempt { try store.deleteCustomFieldOption(id: option.id) }
+        reloadTasks()
+    }
+
+    func setCustomText(_ text: String?, field: CustomField, on task: TaskItem) {
+        attempt {
+            try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: task.id, fieldId: field.id,
+                textValue: text, dateValue: nil, optionIds: []
+            ))
+        }
+        reloadTasks()
+    }
+
+    func setCustomDate(_ day: String?, field: CustomField, on task: TaskItem) {
+        attempt {
+            try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: task.id, fieldId: field.id,
+                textValue: nil, dateValue: day, optionIds: []
+            ))
+        }
+        reloadTasks()
+    }
+
+    func setCustomOptions(_ optionIDs: [String], field: CustomField, on task: TaskItem) {
+        attempt {
+            try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: task.id, fieldId: field.id,
+                textValue: nil, dateValue: nil, optionIds: optionIDs
+            ))
+        }
+        reloadTasks()
+    }
+
+    func toggle(_ option: CustomFieldOption, field: CustomField, on task: TaskItem) {
+        var ids = Set(customValue(for: task, field: field)?.optionIds ?? [])
+        if field.fieldType == .singleSelect {
+            ids = ids.contains(option.id) ? [] : [option.id]
+        } else if ids.contains(option.id) {
+            ids.remove(option.id)
+        } else {
+            ids.insert(option.id)
+        }
+        setCustomOptions(Array(ids), field: field, on: task)
+    }
+
     // MARK: Modules
 
     @discardableResult

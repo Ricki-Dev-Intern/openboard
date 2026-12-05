@@ -251,8 +251,9 @@ struct CardPropertyToggles: View {
     }
 }
 
-/// Show/hide built-in columns in the list grid (Name stays).
+/// Show/hide built-in and custom columns in the list grid (Name stays).
 struct ListColumnToggles: View {
+    var model: AppModel?
     @AppStorage(SettingKey.listShowID) private var showsID = true
     @AppStorage(SettingKey.listShowType) private var showsType = true
     @AppStorage(SettingKey.listShowStatus) private var showsStatus = true
@@ -260,6 +261,7 @@ struct ListColumnToggles: View {
     @AppStorage(SettingKey.listShowDue) private var showsDue = true
     @AppStorage(SettingKey.listShowLabels) private var showsLabels = true
     @AppStorage(SettingKey.listShowModule) private var showsModule = true
+    @AppStorage(SettingKey.listHiddenCustomFields) private var hiddenCustomFields = ""
 
     var body: some View {
         Toggle("ID", isOn: $showsID)
@@ -269,6 +271,27 @@ struct ListColumnToggles: View {
         Toggle("Due date", isOn: $showsDue)
         Toggle("Labels", isOn: $showsLabels)
         Toggle("Module", isOn: $showsModule)
+        if let model, !model.customFields.isEmpty {
+            Divider()
+            ForEach(model.customFields, id: \.id) { field in
+                Toggle(field.name, isOn: Binding(
+                    get: { !hiddenIDs.contains(field.id) },
+                    set: { shown in
+                        var ids = hiddenIDs
+                        if shown { ids.remove(field.id) } else { ids.insert(field.id) }
+                        hiddenCustomFields = ids.sorted().joined(separator: ",")
+                    }
+                ))
+            }
+        }
+        if let model, let project = model.selectedProject {
+            Divider()
+            Button("Manage Columns…") { model.projectBeingEdited = project }
+        }
+    }
+
+    private var hiddenIDs: Set<String> {
+        Set(hiddenCustomFields.split(separator: ",").map(String.init).filter { !$0.isEmpty })
     }
 }
 

@@ -74,6 +74,10 @@ final class AppModel {
     private(set) var lanes: [Lane] = []
     private(set) var labels: [TaskLabel] = []
     private(set) var modules: [Module] = []
+    /// Custom list columns of the selected project.
+    private(set) var customFields: [CustomField] = []
+    /// Values keyed by task id, then field id.
+    private(set) var customValuesByTask: [String: [String: TaskCustomValue]] = [:]
     /// Tasks of the selected project, or of every active project on Home.
     private(set) var tasks: [TaskItem] = []
     private var tasksByLane: [String: [TaskItem]] = [:]
@@ -362,11 +366,18 @@ final class AppModel {
             lanes = attempt { try store.lanes(projectId: id) } ?? []
             labels = attempt { try store.labels(projectId: id) } ?? []
             modules = attempt { try store.modules(projectId: id) } ?? []
+            customFields = attempt { try store.customFields(projectId: id) } ?? []
+            let values = attempt { try store.taskCustomValues(projectId: id) } ?? []
+            customValuesByTask = Dictionary(grouping: values, by: \.taskId).mapValues { rows in
+                Dictionary(uniqueKeysWithValues: rows.map { ($0.fieldId, $0) })
+            }
             tasks = attempt { try store.tasks(projectId: id) } ?? []
         case .home, nil:
             lanes = []
             labels = []
             modules = []
+            customFields = []
+            customValuesByTask = [:]
             tasks = projects.flatMap { project in attempt { try store.tasks(projectId: project.id) } ?? [] }
         }
         labelFilter = labelFilter.filter { id in labels.contains { $0.id == id } }
@@ -375,6 +386,15 @@ final class AppModel {
         if let selectedTaskID, !tasks.contains(where: { $0.id == selectedTaskID }) {
             self.selectedTaskID = nil
         }
+    }
+
+    func customValue(for task: TaskItem, field: CustomField) -> TaskCustomValue? {
+        customValuesByTask[task.id]?[field.id]
+    }
+
+    func options(of field: CustomField, for task: TaskItem) -> [CustomFieldOption] {
+        let ids = Set(customValue(for: task, field: field)?.optionIds ?? [])
+        return field.options.filter { ids.contains($0.id) }
     }
 
     /// Opens a task from anywhere (Home, search): its project's work items, with the task in the inspector.

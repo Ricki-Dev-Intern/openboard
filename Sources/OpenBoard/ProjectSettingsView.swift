@@ -20,65 +20,69 @@ struct ProjectSettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section {
-                    HStack(spacing: 12) {
-                        ProjectTile(icon: draft.icon, size: 40)
-                        VStack(alignment: .leading, spacing: 2) {
-                            TextField("Name", text: $draft.name)
-                                .labelsHidden()
-                                .textFieldStyle(.plain)
-                                .font(.title3.weight(.semibold))
-                            Text("Tasks show as \(draft.key.uppercased())-12")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    TextField("Key", text: $draft.key)
-                        .help("1 to 5 letters or digits, starting with a letter")
-                    TextField("Description", text: $draft.notes, prompt: Text("What this project is for"), axis: .vertical)
-                        .lineLimit(2...4)
-                }
-
-                Section("Icon") {
-                    IconPicker(icon: $draft.icon)
-                        .padding(-12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                Section {
-                    LabeledContent("Theme") {
-                        Button("Edit Theme…") {
-                            if model.updateProject(draft) {
-                                dismiss()
-                                model.editTheme(of: draft)
+            ScrollView {
+                Form {
+                    Section {
+                        HStack(spacing: 12) {
+                            ProjectTile(icon: draft.icon, size: 40)
+                            VStack(alignment: .leading, spacing: 2) {
+                                TextField("Name", text: $draft.name)
+                                    .labelsHidden()
+                                    .textFieldStyle(.plain)
+                                    .font(.title3.weight(.semibold))
+                                Text("Tasks show as \(draft.key.uppercased())-12")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
+                        TextField("Key", text: $draft.key)
+                            .help("1 to 5 letters or digits, starting with a letter")
+                        TextField("Description", text: $draft.notes, prompt: Text("What this project is for"), axis: .vertical)
+                            .lineLimit(2...4)
                     }
-                } footer: {
-                    Text("Opens beside the sidebar: colors, light or dark, intensity, and grain, shown live.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
 
-                Section("Labels") {
-                    ForEach(labels, id: \.id) { label in
-                        LabelRow(model: model, label: label)
+                    Section("Icon") {
+                        IconPicker(icon: $draft.icon)
+                            .padding(-12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    HStack(spacing: 8) {
-                        ColorDotMenu(selection: $newLabelColor)
-                        TextField("New label", text: $newLabelName, prompt: Text("New label"))
-                            .labelsHidden()
-                            .textFieldStyle(.plain)
-                            .onSubmit(addLabel)
-                        Button("Add", action: addLabel)
-                            .disabled(newLabelName.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Section {
+                        LabeledContent("Theme") {
+                            Button("Edit Theme…") {
+                                if model.updateProject(draft) {
+                                    dismiss()
+                                    model.editTheme(of: draft)
+                                }
+                            }
+                        }
+                    } footer: {
+                        Text("Opens beside the sidebar: colors, light or dark, intensity, and grain, shown live.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
+
+                    Section("Labels") {
+                        ForEach(labels, id: \.id) { label in
+                            LabelRow(model: model, label: label)
+                        }
+                        HStack(spacing: 8) {
+                            ColorDotPicker(selection: $newLabelColor)
+                            TextField("New label", text: $newLabelName, prompt: Text("New label"))
+                                .labelsHidden()
+                                .textFieldStyle(.plain)
+                                .onSubmit(addLabel)
+                            Button("Add", action: addLabel)
+                                .disabled(newLabelName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }
+
+                    CustomColumnsEditor(model: model, project: draft)
                 }
+                .formStyle(.grouped)
             }
-            .formStyle(.grouped)
 
             HStack {
                 Spacer()
@@ -91,7 +95,7 @@ struct ProjectSettingsView: View {
             }
             .padding(16)
         }
-        .frame(width: 520, height: 660)
+        .frame(width: 520, height: 720)
     }
 
     private func addLabel() {
@@ -116,7 +120,7 @@ private struct LabelRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ColorDotMenu(selection: $color)
+            ColorDotPicker(selection: $color)
             TextField("Label", text: $name)
                 .labelsHidden()
                 .textFieldStyle(.plain)
@@ -163,34 +167,5 @@ struct ColorSwatches: View {
             }
         }
         .padding(.vertical, 4)
-    }
-}
-
-/// A color dot that opens the swatches in a popover. Menus on macOS drop custom shapes from their labels.
-private struct ColorDotMenu: View {
-    @Binding var selection: String
-    @ViewState private var isPicking = false
-
-    var body: some View {
-        Button {
-            isPicking = true
-        } label: {
-            Circle()
-                .fill(Palette.color(selection).gradient)
-                .frame(width: 14, height: 14)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .help("Label color")
-        .appKitPopover(isPresented: $isPicking, arrowEdge: .bottom) {
-            ColorSwatches(selection: Binding(
-                get: { selection },
-                set: {
-                    selection = $0
-                    isPicking = false
-                }
-            ))
-            .padding(12)
-        }
     }
 }

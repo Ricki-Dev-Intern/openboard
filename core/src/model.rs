@@ -182,6 +182,50 @@ pub struct TaskLabel {
     pub sort_order: i64,
 }
 
+/// Per-project custom list column (text, select, or date). Separate from labels and lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomFieldType {
+    Text,
+    SingleSelect,
+    MultiSelect,
+    Date,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct CustomField {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub field_type: CustomFieldType,
+    pub sort_order: i64,
+    /// Colored choices for single- and multi-select; empty for text and date.
+    #[serde(default)]
+    pub options: Vec<CustomFieldOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct CustomFieldOption {
+    pub id: String,
+    pub field_id: String,
+    pub name: String,
+    pub color: String,
+    pub sort_order: i64,
+}
+
+/// One task's value for one custom field. Text and date use their columns; selects use `option_ids`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct TaskCustomValue {
+    pub task_id: String,
+    pub field_id: String,
+    #[serde(default)]
+    pub text_value: Option<String>,
+    #[serde(default)]
+    pub date_value: Option<String>,
+    #[serde(default)]
+    pub option_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct Lane {
     pub id: String,
@@ -443,6 +487,44 @@ impl FromSql for TaskKind {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let text = value.as_str()?;
         Self::parse(text).ok_or_else(|| FromSqlError::Other(format!("unknown task type '{text}'").into()))
+    }
+}
+
+impl CustomFieldType {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::SingleSelect => "single_select",
+            Self::MultiSelect => "multi_select",
+            Self::Date => "date",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "text" => Some(Self::Text),
+            "single_select" => Some(Self::SingleSelect),
+            "multi_select" => Some(Self::MultiSelect),
+            "date" => Some(Self::Date),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_select(self) -> bool {
+        matches!(self, Self::SingleSelect | Self::MultiSelect)
+    }
+}
+
+impl ToSql for CustomFieldType {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(self.as_str().into())
+    }
+}
+
+impl FromSql for CustomFieldType {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let text = value.as_str()?;
+        Self::parse(text).ok_or_else(|| FromSqlError::Other(format!("unknown custom field type '{text}'").into()))
     }
 }
 

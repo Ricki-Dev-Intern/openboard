@@ -149,13 +149,22 @@ struct TaskDetailView: View {
                         PropertyRow("Due date", symbol: "calendar") {
                             GlassDatePicker(day: $draft.dueDate)
                         }
-                        PropertyRow("Module", symbol: "shippingbox", isLast: true) {
+                        PropertyRow("Module", symbol: "shippingbox", isLast: model.customFields.isEmpty) {
                             let modules = model.modules(forProject: task.projectId)
                             GlassPicker("Module", selection: $draft.moduleId) {
                                 Text("None").tag(String?.none)
                                 ForEach(modules, id: \.id) { Text($0.name).tag(Optional($0.id)) }
                             } current: {
                                 Text(modules.first { $0.id == draft.moduleId }?.name ?? "None")
+                            }
+                        }
+                        ForEach(Array(model.customFields.enumerated()), id: \.element.id) { index, field in
+                            PropertyRow(
+                                field.name,
+                                symbol: field.fieldType.symbol,
+                                isLast: index == model.customFields.count - 1
+                            ) {
+                                CustomFieldControl(model: model, task: task, field: field)
                             }
                         }
                     }

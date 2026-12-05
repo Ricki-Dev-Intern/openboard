@@ -6,17 +6,19 @@ use serde::{Deserialize, Serialize};
 use crate::db;
 use crate::error::CoreError;
 use crate::model::{
-    Cycle, DEFAULT_PROJECT_ICON, Lane, Module, PROJECT_COLORS, Pin, Project, TaskChange, TaskItem, TaskLabel,
-    normalized_key, normalized_theme_colors, required_text, suggested_key, validate_cycle_dates, validate_date,
+    CustomField, Cycle, DEFAULT_PROJECT_ICON, Lane, Module, PROJECT_COLORS, Pin, Project, TaskChange, TaskCustomValue,
+    TaskItem, TaskLabel, normalized_key, normalized_theme_colors, required_text, suggested_key, validate_cycle_dates,
+    validate_date,
 };
 
 const FORMAT: &str = "openboard";
 /// Version 2 added lanes, version 3 project keys, task numbers, labels, and five priorities,
-/// version 4 task types, cycles, and modules, version 5 project themes, version 6 sidebar pins, version 7 task history, version 8 archived tasks.
+/// version 4 task types, cycles, and modules, version 5 project themes, version 6 sidebar pins, version 7 task history, version 8 archived tasks,
+/// version 9 custom list columns and values.
 /// Older files still import:
 /// tasks land in lanes by status and get keys and numbers on the way in, and projects get the
 /// default theme.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ImportMode {
@@ -46,7 +48,11 @@ struct ExportFile {
     cycles: Vec<Cycle>,
     #[serde(default)]
     modules: Vec<Module>,
+    #[serde(default)]
+    custom_fields: Vec<CustomField>,
     tasks: Vec<TaskItem>,
+    #[serde(default)]
+    custom_values: Vec<TaskCustomValue>,
     #[serde(default)]
     pins: Vec<Pin>,
     #[serde(default)]
@@ -74,7 +80,13 @@ fn export_projects(connection: &Connection, only: Option<&str>) -> Result<String
         labels: db::all_labels(connection)?.into_iter().filter(|l| keep(&l.project_id)).collect(),
         cycles: db::cycles(connection, only)?,
         modules: db::modules(connection, only)?,
+        custom_fields: db::all_custom_fields(connection)?.into_iter().filter(|f| keep(&f.project_id)).collect(),
         tasks: db::all_tasks(connection)?.into_iter().filter(|t| keep(&t.project_id)).collect(),
+        custom_values: {
+            let tasks: HashSet<String> =
+                db::all_tasks(connection)?.into_iter().filter(|t| keep(&t.project_id)).map(|t| t.id).collect();
+            db::all_task_custom_values(connection)?.into_iter().filter(|v| tasks.contains(&v.task_id)).collect()
+        },
         pins: db::pins(connection, only)?,
         history: {
             let tasks: HashSet<String> =
@@ -93,8 +105,9 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
     let transaction = connection.transaction()?;
     if mode == ImportMode::Replace {
         transaction.execute_batch(
-            "DELETE FROM task_change; DELETE FROM pin; DELETE FROM task; DELETE FROM label; DELETE FROM cycle; DELETE FROM module; \
-             DELETE FROM lane; DELETE FROM project;",
+            "DELETE FROM task_change; DELETE FROM pin; DELETE FROM task_custom_option; DELETE FROM task_custom_value; \
+             DELETE FROM custom_field_option; DELETE FROM custom_field; DELETE FROM task; DELETE FROM label; \
+             DELETE FROM cycle; DELETE FROM module; DELETE FROM lane; DELETE FROM project;",
         )?;
     }
     for (index, project) in file.projects.iter().enumerate() {
@@ -152,6 +165,20 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
         }
         db::upsert_module(&transaction, module)?;
     }
+    for field in &file.custom_fields {
+        if !db::project_exists(&transaction, &field.project_id)? {
+            return Err(CoreError::import(format!(
+                "Custom column '{}' belongs to a project that is not in the file.",
+                field.name
+            )));
+        }
+        let placed = CustomField { options: Vec::new(), ..field.clone() };
+        db::upsert_custom_field(&transaction, &placed)?;
+        for option in &field.options {
+            let option = crate::model::CustomFieldOption { field_id: field.id.clone(), ..option.clone() };
+            db::upsert_custom_field_option(&transaction, &option)?;
+        }
+    }
     for project in &file.projects {
         if db::lanes(&transaction, &project.id)?.is_empty() {
             db::insert_default_lanes(&transaction, &project.id)?;
@@ -170,6 +197,29 @@ pub(crate) fn import(connection: &mut Connection, json: &str, mode: ImportMode) 
     for task in &unnumbered {
         let number = db::take_task_number(&transaction, &task.project_id)?;
         place_task(&transaction, task, number)?;
+    }
+    for value in &file.custom_values {
+        if db::task(&transaction, &value.task_id).is_err() {
+            continue;
+        }
+        if db::custom_field(&transaction, &value.field_id).is_err() {
+            continue;
+        }
+        let option_ids: Vec<String> = value
+            .option_ids
+            .iter()
+            .filter(|id| {
+                db::custom_field_option(&transaction, id).is_ok_and(|option| option.field_id == value.field_id)
+            })
+            .cloned()
+            .collect();
+        let cleaned = TaskCustomValue {
+            option_ids,
+            text_value: value.text_value.clone().filter(|t| !t.trim().is_empty()),
+            date_value: value.date_value.clone().filter(|d| validate_date(d).is_ok()),
+            ..value.clone()
+        };
+        db::set_task_custom_value(&transaction, &cleaned)?;
     }
     // History of tasks in the file replaces what the store had for them.
     let with_history: HashSet<&str> = file.history.iter().map(|change| change.task_id.as_str()).collect();
@@ -285,6 +335,24 @@ fn validate(file: &ExportFile) -> Result<(), CoreError> {
     for module in &file.modules {
         required_text(&module.name, "Module name").map_err(as_import_error)?;
     }
+    let mut field_ids = HashSet::new();
+    for field in &file.custom_fields {
+        required_text(&field.name, "Custom column name").map_err(as_import_error)?;
+        if !field_ids.insert(field.id.as_str()) {
+            return Err(CoreError::import(format!("Custom column id {} appears twice.", field.id)));
+        }
+        if !field.field_type.is_select() && !field.options.is_empty() {
+            return Err(CoreError::import(format!("Custom column '{}' is not a select but has options.", field.name)));
+        }
+        let mut option_ids = HashSet::new();
+        for option in &field.options {
+            required_text(&option.name, "Option name").map_err(as_import_error)?;
+            required_text(&option.color, "Option color").map_err(as_import_error)?;
+            if !option_ids.insert(option.id.as_str()) {
+                return Err(CoreError::import(format!("Option id {} appears twice.", option.id)));
+            }
+        }
+    }
     let mut task_ids = HashSet::new();
     for task in &file.tasks {
         required_text(&task.title, "Task title").map_err(as_import_error)?;
@@ -293,6 +361,11 @@ fn validate(file: &ExportFile) -> Result<(), CoreError> {
         }
         if !task_ids.insert(task.id.as_str()) {
             return Err(CoreError::import(format!("Task id {} appears twice.", task.id)));
+        }
+    }
+    for value in &file.custom_values {
+        if let Some(date) = &value.date_value {
+            validate_date(date).map_err(as_import_error)?;
         }
     }
     Ok(())

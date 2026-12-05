@@ -29,7 +29,28 @@ enum SettingKey {
     static let listWidthDue = "listWidthDue"
     static let listWidthLabels = "listWidthLabels"
     static let listWidthModule = "listWidthModule"
+    /// Comma-separated custom field ids hidden in the list grid.
+    static let listHiddenCustomFields = "listHiddenCustomFields"
     static let showBacklogColumn = "showBacklogColumn"
+
+    static func listWidthCustom(_ fieldID: String) -> String { "listWidthCustom.\(fieldID)" }
+
+    static func isCustomFieldHidden(_ fieldID: String, in defaults: UserDefaults) -> Bool {
+        hiddenCustomFieldIDs(in: defaults).contains(fieldID)
+    }
+
+    static func setCustomFieldHidden(_ fieldID: String, _ hidden: Bool, in defaults: UserDefaults) {
+        var ids = hiddenCustomFieldIDs(in: defaults)
+        if hidden { ids.insert(fieldID) } else { ids.remove(fieldID) }
+        defaults.set(ids.sorted().joined(separator: ","), forKey: listHiddenCustomFields)
+    }
+
+    static func hiddenCustomFieldIDs(in defaults: UserDefaults) -> Set<String> {
+        Set((defaults.string(forKey: listHiddenCustomFields) ?? "")
+            .split(separator: ",")
+            .map(String.init)
+            .filter { !$0.isEmpty })
+    }
     static let workLayout = "workLayout"
     static let doneWindow = "doneWindow"
     static let launchPage = "launchPage"
@@ -70,6 +91,7 @@ enum SettingKey {
             listShowDue: true,
             listShowLabels: true,
             listShowModule: true,
+            listHiddenCustomFields: "",
             listWidthName: ListColumnWidth.nameDefault,
             listWidthID: ListColumnWidth.idDefault,
             listWidthType: ListColumnWidth.typeDefault,
@@ -243,6 +265,7 @@ enum ListColumnWidth {
     static let dueDefault = 108.0
     static let labelsDefault = 160.0
     static let moduleDefault = 128.0
+    static let customDefault = 140.0
 
     static let nameRange = 140.0...2_400.0
     static let idRange = 56.0...160.0
@@ -252,6 +275,7 @@ enum ListColumnWidth {
     static let dueRange = 72.0...180.0
     static let labelsRange = 96.0...320.0
     static let moduleRange = 80.0...240.0
+    static let customRange = 80.0...360.0
 }
 
 /// Board cards drawn solid, or as Liquid Glass over the lane.

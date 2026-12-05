@@ -74,7 +74,7 @@ private struct TabActions: View {
                 .glassMenu()
                 .help("Layout")
                 FilterMenu(model: model)
-                DisplayMenu()
+                DisplayMenu(model: model)
                 Button("Add work item") { model.beginNewTask() }
                     .glassButton(prominent: true)
                     .help("Add work item (⌘N)")
@@ -181,6 +181,7 @@ struct FilterMenu: View {
 }
 
 struct DisplayMenu: View {
+    var model: AppModel
     @AppStorage(SettingKey.workLayout) private var layout: WorkLayout = .kanban
     @AppStorage(SettingKey.density) private var density: CardDensity = .comfortable
     @AppStorage(SettingKey.doneWindow) private var doneWindow: DoneWindow = .month
@@ -190,7 +191,7 @@ struct DisplayMenu: View {
         Menu {
             if layout == .list {
                 Section("Show columns") {
-                    ListColumnToggles()
+                    ListColumnToggles(model: model)
                 }
             } else {
                 Section("Show on cards") {
@@ -219,6 +220,12 @@ private enum ListGrid {
     static let rowInset: CGFloat = 16
 }
 
+/// One visible custom list column and its preferred width.
+private struct ListCustomColumn {
+    var field: CustomField
+    var width: CGFloat
+}
+
 /// Which built-in list columns are visible (Name is always on) and how wide each is.
 private struct ListColumnLayout {
     var showsID: Bool
@@ -236,10 +243,11 @@ private struct ListColumnLayout {
     var due: CGFloat
     var labels: CGFloat
     var module: CGFloat
+    var custom: [ListCustomColumn]
 
     private var optionalCount: Int {
         [showsID, showsType, showsStatus, showsPriority, showsDue, showsLabels, showsModule]
-            .filter(\.self).count
+            .filter(\.self).count + custom.count
     }
 
     /// One divider after Name plus one after each optional column except the last trailing edge
@@ -257,6 +265,7 @@ private struct ListColumnLayout {
         if showsDue { width += due }
         if showsLabels { width += labels }
         if showsModule { width += module }
+        width += custom.reduce(0) { $0 + $1.width }
         return width
     }
 
@@ -306,6 +315,7 @@ struct ListLayoutView: View {
     @AppStorage(SettingKey.listShowDue) private var showsDue = true
     @AppStorage(SettingKey.listShowLabels) private var showsLabels = true
     @AppStorage(SettingKey.listShowModule) private var showsModule = true
+    @AppStorage(SettingKey.listHiddenCustomFields) private var hiddenCustomFields = ""
     // Persisted widths — written on drag end so mid-drag layout doesn't thrash UserDefaults.
     @AppStorage(SettingKey.listWidthName) private var storedWidthName = ListColumnWidth.nameDefault
     @AppStorage(SettingKey.listWidthID) private var storedWidthID = ListColumnWidth.idDefault
@@ -324,6 +334,7 @@ struct ListLayoutView: View {
     @ViewState private var widthDue = ListColumnWidth.dueDefault
     @ViewState private var widthLabels = ListColumnWidth.labelsDefault
     @ViewState private var widthModule = ListColumnWidth.moduleDefault
+    @ViewState private var customWidths: [String: Double] = [:]
 
     private var preferredName: CGFloat { widthName.clamped(to: ListColumnWidth.nameRange) }
     private var preferredID: CGFloat { widthID.clamped(to: ListColumnWidth.idRange) }
@@ -334,6 +345,19 @@ struct ListLayoutView: View {
     private var preferredLabels: CGFloat { widthLabels.clamped(to: ListColumnWidth.labelsRange) }
     private var preferredModule: CGFloat { widthModule.clamped(to: ListColumnWidth.moduleRange) }
 
+    private var hiddenCustomIDs: Set<String> {
+        Set(hiddenCustomFields.split(separator: ",").map(String.init).filter { !$0.isEmpty })
+    }
+
+    private var visibleCustom: [ListCustomColumn] {
+        model.customFields.compactMap { field in
+            guard !hiddenCustomIDs.contains(field.id) else { return nil }
+            let width = (customWidths[field.id] ?? ListColumnWidth.customDefault)
+                .clamped(to: ListColumnWidth.customRange)
+            return ListCustomColumn(field: field, width: width)
+        }
+    }
+
     private var columns: ListColumnLayout {
         ListColumnLayout(
             showsID: showsID, showsType: showsType, showsStatus: showsStatus,
@@ -341,7 +365,8 @@ struct ListLayoutView: View {
             showsModule: showsModule,
             name: preferredName, id: preferredID, type: preferredType, status: preferredStatus,
             priority: preferredPriority, due: preferredDue, labels: preferredLabels,
-            module: preferredModule
+            module: preferredModule,
+            custom: visibleCustom
         )
     }
 
@@ -374,6 +399,7 @@ struct ListLayoutView: View {
                             widthDue: $widthDue,
                             widthLabels: $widthLabels,
                             widthModule: $widthModule,
+                            customWidths: $customWidths,
                             onCommit: persistLiveWidths
                         )
                         .padding(.horizontal, ListGrid.rowInset)
@@ -404,6 +430,7 @@ struct ListLayoutView: View {
         .onChange(of: storedWidthDue) { _, _ in syncLiveWidthsFromStorage() }
         .onChange(of: storedWidthLabels) { _, _ in syncLiveWidthsFromStorage() }
         .onChange(of: storedWidthModule) { _, _ in syncLiveWidthsFromStorage() }
+        .onChange(of: model.customFields.map(\.id)) { _, _ in syncLiveWidthsFromStorage() }
         .onDeleteCommand {
             if let task = model.selectedTask { model.requestDelete(task) }
         }
@@ -418,6 +445,13 @@ struct ListLayoutView: View {
         widthDue = storedWidthDue.clamped(to: ListColumnWidth.dueRange)
         widthLabels = storedWidthLabels.clamped(to: ListColumnWidth.labelsRange)
         widthModule = storedWidthModule.clamped(to: ListColumnWidth.moduleRange)
+        var next: [String: Double] = [:]
+        for field in model.customFields {
+            let stored = model.defaults.object(forKey: SettingKey.listWidthCustom(field.id)) as? Double
+                ?? ListColumnWidth.customDefault
+            next[field.id] = stored.clamped(to: ListColumnWidth.customRange)
+        }
+        customWidths = next
     }
 
     private func persistLiveWidths() {
@@ -429,6 +463,11 @@ struct ListLayoutView: View {
         storedWidthDue = widthDue.clamped(to: ListColumnWidth.dueRange)
         storedWidthLabels = widthLabels.clamped(to: ListColumnWidth.labelsRange)
         storedWidthModule = widthModule.clamped(to: ListColumnWidth.moduleRange)
+        for field in model.customFields {
+            let width = (customWidths[field.id] ?? ListColumnWidth.customDefault)
+                .clamped(to: ListColumnWidth.customRange)
+            model.defaults.set(width, forKey: SettingKey.listWidthCustom(field.id))
+        }
     }
 }
 
@@ -488,6 +527,7 @@ private struct ListColumnHeader: View {
     @Binding var widthDue: Double
     @Binding var widthLabels: Double
     @Binding var widthModule: Double
+    @Binding var customWidths: [String: Double]
     var onCommit: () -> Void
 
     var body: some View {
@@ -522,6 +562,14 @@ private struct ListColumnHeader: View {
                 headerCell("Module", width: columns.module, alignment: .leading)
                 ListColumnDivider(width: $widthModule, range: ListColumnWidth.moduleRange, onCommit: onCommit)
             }
+            ForEach(columns.custom, id: \.field.id) { column in
+                headerCell(column.field.name, width: column.width, alignment: .leading)
+                ListColumnDivider(
+                    width: customWidthBinding(column.field.id),
+                    range: ListColumnWidth.customRange,
+                    onCommit: onCommit
+                )
+            }
             Spacer(minLength: 0)
         }
         .font(.caption.weight(.semibold))
@@ -531,7 +579,15 @@ private struct ListColumnHeader: View {
 
     private func headerCell(_ title: String, width: CGFloat, alignment: Alignment) -> some View {
         Text(title)
+            .lineLimit(1)
             .frame(width: width, alignment: alignment)
+    }
+
+    private func customWidthBinding(_ fieldID: String) -> Binding<Double> {
+        Binding(
+            get: { customWidths[fieldID] ?? ListColumnWidth.customDefault },
+            set: { customWidths[fieldID] = $0 }
+        )
     }
 }
 
@@ -602,6 +658,11 @@ private struct ListColumnRow: View {
             }
             if columns.showsModule {
                 moduleCell
+                rowRule
+            }
+            ForEach(columns.custom, id: \.field.id) { column in
+                CustomFieldControl(model: model, task: task, field: column.field)
+                    .frame(width: column.width, alignment: .leading)
                 rowRule
             }
             Spacer(minLength: 0)

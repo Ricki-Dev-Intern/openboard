@@ -71,6 +71,53 @@ enum SeedData {
             _ = try store.pinItem(kind: .module, itemId: launch.id)
         }
 
+        // Asana-style custom list columns for demos and snapshots.
+        let quickNotes = try store.createCustomField(
+            projectId: website.id, name: "Quick notes", fieldType: .text
+        )
+        let auth = try store.createCustomField(
+            projectId: website.id, name: "Auth method", fieldType: .singleSelect
+        )
+        let channels = try store.createCustomField(
+            projectId: website.id, name: "Channels", fieldType: .multiSelect
+        )
+        let launchDate = try store.createCustomField(
+            projectId: website.id, name: "Launch date", fieldType: .date
+        )
+        let sso = try store.createCustomFieldOption(fieldId: auth.id, name: "SSO", color: "green")
+        _ = try store.createCustomFieldOption(fieldId: auth.id, name: "Password", color: "red")
+        let email = try store.createCustomFieldOption(fieldId: channels.id, name: "Email", color: "blue")
+        let slack = try store.createCustomFieldOption(fieldId: channels.id, name: "Slack", color: "purple")
+        let tasks = try store.tasks(projectId: website.id)
+        if let about = tasks.first(where: { $0.title.contains("About") }) {
+            _ = try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: about.id, fieldId: quickNotes.id,
+                textValue: "Bio + photo", dateValue: nil, optionIds: []
+            ))
+            _ = try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: about.id, fieldId: auth.id,
+                textValue: nil, dateValue: nil, optionIds: [sso.id]
+            ))
+            _ = try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: about.id, fieldId: channels.id,
+                textValue: nil, dateValue: nil, optionIds: [email.id, slack.id]
+            ))
+            _ = try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: about.id, fieldId: launchDate.id,
+                textValue: nil, dateValue: Day.string(daysFromToday: 10), optionIds: []
+            ))
+        }
+        if let https = tasks.first(where: { $0.title.contains("HTTPS") }) {
+            _ = try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: https.id, fieldId: quickNotes.id,
+                textValue: "Check CDN rules", dateValue: nil, optionIds: []
+            ))
+            _ = try store.setTaskCustomValue(value: TaskCustomValue(
+                taskId: https.id, fieldId: launchDate.id,
+                textValue: nil, dateValue: Day.string(daysFromToday: -1), optionIds: []
+            ))
+        }
+
         let reading = try store.createProject(name: "Reading List")
         _ = try store.updateProject(project: copy(reading) {
             $0.key = "READ"; $0.icon = "book"; $0.themeColors = ["#3D8BF2", "#5FD3C6"]
