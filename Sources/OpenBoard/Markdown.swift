@@ -8,7 +8,7 @@ import SwiftUI
 /// Covered: `#` headings, `-`/`*`/`+` bullets, numbered lists, `- [ ]` and `- [x]` checklists, `>`
 /// quotes, fenced code, `---` rules, and inline **bold**, *italic*, `code`, ~~strikethrough~~, and
 /// [links](https://example.com). A Teams-style format toggle (top-right) reveals Bold, Italic,
-/// Bullets, and Link; ⌘B / ⌘I still wrap the selection.
+/// Bullets, and Link; ⌘B / ⌘I toggle emphasis without ever showing `*` / `**`.
 struct MarkdownEditor: View {
     @Binding var text: String
     var placeholder = ""
@@ -353,12 +353,12 @@ final class MarkdownTextView: NSTextView {
         return true
     }
 
-    /// Wraps the selection in `**…**`. Empty caret: arm pending bold (no markers until type).
+    /// Toggles `**…**` on the selection. Empty caret: arm/disarm pending bold, or unwrap enclosing bold.
     func applyBold() {
         applyEmphasis(marker: "**")
     }
 
-    /// Wraps the selection in `*…*`. Empty caret: arm pending italic (no markers until type).
+    /// Toggles `*…*` on the selection. Empty caret: arm/disarm pending italic, or unwrap enclosing italic.
     func applyItalic() {
         applyEmphasis(marker: "*")
     }
@@ -366,6 +366,12 @@ final class MarkdownTextView: NSTextView {
     private func applyEmphasis(marker: String) {
         let range = selectedRange()
         if range.length == 0 {
+            // Caret inside existing emphasis of this kind → unwrap (toggle off), still no raw markers.
+            if let span = emphasisSpan(around: range, marker: marker) {
+                pendingEmphasisMarker = nil
+                unwrapEmphasis(span)
+                return
+            }
             // Toggle pending format — never insert an empty `**|**` / `*|*` shell (those flash as stars).
             if pendingEmphasisMarker == marker {
                 pendingEmphasisMarker = nil
@@ -378,7 +384,7 @@ final class MarkdownTextView: NSTextView {
             return
         }
         pendingEmphasisMarker = nil
-        wrapSelection(in: marker)
+        toggleSelection(marker: marker)
     }
 
     /// First character after pending Bold/Italic becomes `**char**` / `*char*` in one WYSIWYG edit.
@@ -585,17 +591,79 @@ final class MarkdownTextView: NSTextView {
         return nil
     }
 
-    /// Wraps the selection in `marker`. Edits storage + styles in one batch so `*`/`**` never paint.
-    private func wrapSelection(in marker: String) {
+    /// Toggle wrap/unwrap for a non-empty selection. Always batched so `*`/`**` never paint.
+    private func toggleSelection(marker: String) {
         let range = selectedRange()
+        if let span = emphasisSpan(around: range, marker: marker) {
+            unwrapEmphasis(span)
+            return
+        }
         let selected = (string as NSString).substring(with: range)
-        replaceWithEmphasis(marker + selected + marker, replacing: range, marker: marker, innerLength: (selected as NSString).length)
+        replaceWithEmphasis(
+            marker + selected + marker,
+            replacing: range,
+            marker: marker,
+            innerLength: (selected as NSString).length
+        )
     }
 
     /// Inserts `marker + text + marker` at `location` (pending Bold/Italic path) without flashing markers.
     private func wrapInsertedText(_ text: String, marker: String, at location: Int) {
         let range = NSRange(location: location, length: 0)
         replaceWithEmphasis(marker + text + marker, replacing: range, marker: marker, innerLength: (text as NSString).length)
+    }
+
+    /// Finds a bold/italic span whose inner text or full `marker…marker` equals `range`, or that
+    /// encloses a caret. Matching the styler's patterns keeps toggle on/off in sync with WYSIWYG.
+    private func emphasisSpan(around range: NSRange, marker: String) -> (full: NSRange, inner: NSRange)? {
+        let isBold = marker == "**" || marker == "__"
+        let pattern = isBold
+            ? #"(\*\*|__)(?=\S)(.+?)(?<=\S)\1"#
+            : #"(?<![*_\w])([*_])(?=[^\s*_])(.+?)(?<=[^\s*_])\1(?![*_\w])"#
+        let regex = try! NSRegularExpression(pattern: pattern)
+        let ns = string as NSString
+        let all = NSRange(location: 0, length: ns.length)
+        guard all.length > 0 else { return nil }
+        for match in regex.matches(in: string, range: all) {
+            let full = match.range
+            let inner = match.range(at: 2)
+            if range.length == 0 {
+                if range.location >= inner.location && range.location <= NSMaxRange(inner) {
+                    return (full, inner)
+                }
+            } else if NSEqualRanges(range, inner) || NSEqualRanges(range, full) {
+                return (full, inner)
+            }
+        }
+        // Fallback: markers of exactly this delimiter immediately outside the selection
+        // (covers nested shells like `****hello****` the regex may not treat as one span).
+        return adjacentEmphasisMarkers(around: range, marker: marker)
+    }
+
+    /// True when `marker` sits immediately outside `range` (and isn't half of a longer delimiter).
+    private func adjacentEmphasisMarkers(around range: NSRange, marker: String) -> (full: NSRange, inner: NSRange)? {
+        let ns = string as NSString
+        let len = (marker as NSString).length
+        guard range.length > 0, range.location >= len, NSMaxRange(range) + len <= ns.length else { return nil }
+        let open = NSRange(location: range.location - len, length: len)
+        let close = NSRange(location: NSMaxRange(range), length: len)
+        guard ns.substring(with: open) == marker, ns.substring(with: close) == marker else { return nil }
+        if len == 1 {
+            // Don't treat the inner stars of `**…**` as italic.
+            if open.location > 0, ns.substring(with: NSRange(location: open.location - 1, length: 1)) == marker {
+                return nil
+            }
+            if NSMaxRange(close) < ns.length, ns.substring(with: NSRange(location: NSMaxRange(close), length: 1)) == marker {
+                return nil
+            }
+        }
+        return (NSRange(location: open.location, length: range.length + len * 2), range)
+    }
+
+    /// Removes open/close markers in one paint cycle; selection lands on the plain inner text.
+    private func unwrapEmphasis(_ span: (full: NSRange, inner: NSRange)) {
+        let innerText = (string as NSString).substring(with: span.inner)
+        replacePlain(innerText, replacing: span.full, selectLength: (innerText as NSString).length)
     }
 
     /// Single paint cycle: replace → style → hide delimiters → select inner → notify.
@@ -619,6 +687,25 @@ final class MarkdownTextView: NSTextView {
         setSelectedRange(NSRange(location: range.location + markerLength, length: innerLength))
         typingAttributes = MarkdownStyler.attributes(having: trait)
         // didChangeText → coordinator restyle; markers stay hidden (regex match or empty-shell helper).
+        didChangeText()
+    }
+
+    /// Plain replace (unwrap path): style in the same edit so leftover markers never flash.
+    private func replacePlain(_ text: String, replacing range: NSRange, selectLength: Int) {
+        guard let storage = textStorage else { return }
+        guard shouldChangeText(in: range, replacementString: text) else { return }
+
+        storage.beginEditing()
+        storage.replaceCharacters(in: range, with: text)
+        let full = NSRange(location: range.location, length: (text as NSString).length)
+        if full.length > 0 {
+            storage.setAttributes(MarkdownStyler.baseAttributes, range: full)
+        }
+        MarkdownStyler.style(storage, active: nil)
+        storage.endEditing()
+
+        setSelectedRange(NSRange(location: range.location, length: selectLength))
+        typingAttributes = MarkdownStyler.baseAttributes
         didChangeText()
     }
 
