@@ -212,22 +212,14 @@ struct DisplayMenu: View {
     }
 }
 
-/// Fixed widths for optional list columns; Name fills the rest.
+/// List column grid metrics: gaps, insets, and the live widths for one layout pass.
 private enum ListGrid {
-    static let nameMin: CGFloat = 220
-    static let id: CGFloat = 72
-    static let type: CGFloat = 36
-    static let status: CGFloat = 120
-    static let priority: CGFloat = 92
-    static let due: CGFloat = 108
-    static let labels: CGFloat = 160
-    static let module: CGFloat = 128
     static let gap: CGFloat = 12
     static let rowInset: CGFloat = 16
 }
 
-/// Which built-in list columns are visible (Name is always on).
-private struct ListColumnVisibility {
+/// Which built-in list columns are visible (Name is always on) and how wide each is.
+private struct ListColumnLayout {
     var showsID: Bool
     var showsType: Bool
     var showsStatus: Bool
@@ -235,21 +227,83 @@ private struct ListColumnVisibility {
     var showsDue: Bool
     var showsLabels: Bool
     var showsModule: Bool
+    /// Drawn Name width (preferred, or preferred plus slack so the grid fills the page).
+    var name: CGFloat
+    var id: CGFloat
+    var type: CGFloat
+    var status: CGFloat
+    var priority: CGFloat
+    var due: CGFloat
+    var labels: CGFloat
+    var module: CGFloat
+
+    private var optionalCount: Int {
+        [showsID, showsType, showsStatus, showsPriority, showsDue, showsLabels, showsModule]
+            .filter(\.self).count
+    }
+
+    var gapsWidth: CGFloat {
+        CGFloat(optionalCount) * ListGrid.gap
+    }
 
     var optionalWidth: CGFloat {
         var width: CGFloat = 0
-        if showsID { width += ListGrid.id + ListGrid.gap }
-        if showsType { width += ListGrid.type + ListGrid.gap }
-        if showsStatus { width += ListGrid.status + ListGrid.gap }
-        if showsPriority { width += ListGrid.priority + ListGrid.gap }
-        if showsDue { width += ListGrid.due + ListGrid.gap }
-        if showsLabels { width += ListGrid.labels + ListGrid.gap }
-        if showsModule { width += ListGrid.module + ListGrid.gap }
+        if showsID { width += id }
+        if showsType { width += type }
+        if showsStatus { width += status }
+        if showsPriority { width += priority }
+        if showsDue { width += due }
+        if showsLabels { width += labels }
+        if showsModule { width += module }
         return width
     }
 
-    var minimumWidth: CGFloat {
-        ListGrid.rowInset * 2 + ListGrid.nameMin + optionalWidth
+    /// Preferred full row width (Name at its stored size, before filling the page).
+    var preferredWidth: CGFloat {
+        ListGrid.rowInset * 2 + name + optionalWidth + gapsWidth
+    }
+
+    /// Row width for a given page width; Name grows so the grid spans the page.
+    func filling(pageWidth: CGFloat) -> ListColumnLayout {
+        var filled = self
+        let besideName = preferredWidth - name
+        filled.name = max(name, pageWidth - besideName)
+        return filled
+    }
+}
+
+/// Drag the trailing edge of a list column to resize it (same feel as the sidebar handle).
+private struct ListColumnResizeHandle: View {
+    static let hitWidth: CGFloat = 8
+    @Binding var width: Double
+    var range: ClosedRange<Double>
+    @ViewState private var startWidth: Double?
+    @ViewState private var isHovered = false
+
+    var body: some View {
+        let isActive = isHovered || startWidth != nil
+        ZStack {
+            Capsule()
+                .fill(startWidth != nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary.opacity(0.55)))
+                .frame(width: 2, height: 14)
+                .opacity(isActive ? 1 : 0)
+                .animation(.easeOut(duration: 0.12), value: isActive)
+        }
+        .frame(width: Self.hitWidth)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .pointerStyle(.columnResize)
+        .onHover { isHovered = $0 }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = startWidth ?? width
+                    startWidth = start
+                    width = (start + value.translation.width).clamped(to: range)
+                }
+                .onEnded { _ in startWidth = nil }
+        )
+        .help("Drag to resize column")
     }
 }
 
@@ -264,36 +318,76 @@ struct ListLayoutView: View {
     @AppStorage(SettingKey.listShowDue) private var showsDue = true
     @AppStorage(SettingKey.listShowLabels) private var showsLabels = true
     @AppStorage(SettingKey.listShowModule) private var showsModule = true
+    @AppStorage(SettingKey.listWidthName) private var widthName = ListColumnWidth.nameDefault
+    @AppStorage(SettingKey.listWidthID) private var widthID = ListColumnWidth.idDefault
+    @AppStorage(SettingKey.listWidthType) private var widthType = ListColumnWidth.typeDefault
+    @AppStorage(SettingKey.listWidthStatus) private var widthStatus = ListColumnWidth.statusDefault
+    @AppStorage(SettingKey.listWidthPriority) private var widthPriority = ListColumnWidth.priorityDefault
+    @AppStorage(SettingKey.listWidthDue) private var widthDue = ListColumnWidth.dueDefault
+    @AppStorage(SettingKey.listWidthLabels) private var widthLabels = ListColumnWidth.labelsDefault
+    @AppStorage(SettingKey.listWidthModule) private var widthModule = ListColumnWidth.moduleDefault
 
-    private var columns: ListColumnVisibility {
-        ListColumnVisibility(
+    private var preferredName: CGFloat { widthName.clamped(to: ListColumnWidth.nameRange) }
+    private var preferredID: CGFloat { widthID.clamped(to: ListColumnWidth.idRange) }
+    private var preferredType: CGFloat { widthType.clamped(to: ListColumnWidth.typeRange) }
+    private var preferredStatus: CGFloat { widthStatus.clamped(to: ListColumnWidth.statusRange) }
+    private var preferredPriority: CGFloat { widthPriority.clamped(to: ListColumnWidth.priorityRange) }
+    private var preferredDue: CGFloat { widthDue.clamped(to: ListColumnWidth.dueRange) }
+    private var preferredLabels: CGFloat { widthLabels.clamped(to: ListColumnWidth.labelsRange) }
+    private var preferredModule: CGFloat { widthModule.clamped(to: ListColumnWidth.moduleRange) }
+
+    private var columns: ListColumnLayout {
+        ListColumnLayout(
             showsID: showsID, showsType: showsType, showsStatus: showsStatus,
             showsPriority: showsPriority, showsDue: showsDue, showsLabels: showsLabels,
-            showsModule: showsModule
+            showsModule: showsModule,
+            name: preferredName, id: preferredID, type: preferredType, status: preferredStatus,
+            priority: preferredPriority, due: preferredDue, labels: preferredLabels,
+            module: preferredModule
         )
     }
 
     var body: some View {
-        ScrollView([.horizontal, .vertical]) {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                Section {
-                    ForEach(model.lanes, id: \.id) { lane in
-                        let tasks = model.visibleTasks(in: lane, doneCutoff: doneWindow.cutoffMillis)
-                        ListLaneBlock(model: model, lane: lane, tasks: tasks, columns: columns)
-                    }
-                } header: {
-                    ListColumnHeader(columns: columns)
+        let preferred = columns
+        // GeometryReader takes the page width; a dual-axis ScrollView can otherwise size to content
+        // and leave Name unable to fill.
+        GeometryReader { geometry in
+            let pageWidth = max(preferred.preferredWidth, geometry.size.width)
+            let layout = preferred.filling(pageWidth: pageWidth)
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        ForEach(model.lanes, id: \.id) { lane in
+                            let tasks = model.visibleTasks(in: lane, doneCutoff: doneWindow.cutoffMillis)
+                            ListLaneBlock(model: model, lane: lane, tasks: tasks, columns: layout)
+                        }
+                    } header: {
+                        ListColumnHeader(
+                            columns: layout,
+                            widthName: $widthName,
+                            widthID: $widthID,
+                            widthType: $widthType,
+                            widthStatus: $widthStatus,
+                            widthPriority: $widthPriority,
+                            widthDue: $widthDue,
+                            widthLabels: $widthLabels,
+                            widthModule: $widthModule
+                        )
                         .padding(.horizontal, ListGrid.rowInset)
                         .padding(.vertical, 6)
-                        .frame(minWidth: columns.minimumWidth, maxWidth: .infinity, alignment: .leading)
+                        .frame(width: layout.preferredWidth, alignment: .leading)
                         .background(.background.opacity(0.94))
                         .overlay(alignment: .bottom) { Divider() }
+                    }
                 }
+                // Identity tracks page width so a late GeometryReader pass rebuilds the pinned header.
+                .id(Int(layout.preferredWidth.rounded()))
+                .frame(width: layout.preferredWidth, alignment: .leading)
+                .padding(.bottom, 12)
             }
-            .frame(minWidth: columns.minimumWidth, maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, 12)
+            .scrollIndicators(.automatic)
         }
-        .scrollIndicators(.automatic)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onDeleteCommand {
             if let task = model.selectedTask { model.requestDelete(task) }
         }
@@ -304,7 +398,7 @@ private struct ListLaneBlock: View {
     @Bindable var model: AppModel
     let lane: Lane
     let tasks: [TaskItem]
-    let columns: ListColumnVisibility
+    let columns: ListColumnLayout
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -341,50 +435,94 @@ private struct ListLaneBlock: View {
                 }
             }
         }
-        .frame(minWidth: columns.minimumWidth, maxWidth: .infinity, alignment: .leading)
+        .frame(width: columns.preferredWidth, alignment: .leading)
     }
 }
 
 private struct ListColumnHeader: View {
-    let columns: ListColumnVisibility
+    let columns: ListColumnLayout
+    @Binding var widthName: Double
+    @Binding var widthID: Double
+    @Binding var widthType: Double
+    @Binding var widthStatus: Double
+    @Binding var widthPriority: Double
+    @Binding var widthDue: Double
+    @Binding var widthLabels: Double
+    @Binding var widthModule: Double
 
     var body: some View {
         HStack(spacing: ListGrid.gap) {
-            Text("Name")
-                .frame(minWidth: ListGrid.nameMin, maxWidth: .infinity, alignment: .leading)
+            headerCell("Name", width: columns.name, alignment: .leading) {
+                ListColumnResizeHandle(
+                    width: Binding(
+                        get: { Double(columns.name) },
+                        set: { widthName = $0.clamped(to: ListColumnWidth.nameRange) }
+                    ),
+                    range: ListColumnWidth.nameRange
+                )
+            }
             if columns.showsID {
-                Text("ID").frame(width: ListGrid.id, alignment: .leading)
+                headerCell("ID", width: columns.id, alignment: .leading) {
+                    ListColumnResizeHandle(width: $widthID, range: ListColumnWidth.idRange)
+                }
             }
             if columns.showsType {
-                Text("Type").frame(width: ListGrid.type, alignment: .center)
+                headerCell("Type", width: columns.type, alignment: .center) {
+                    ListColumnResizeHandle(width: $widthType, range: ListColumnWidth.typeRange)
+                }
             }
             if columns.showsStatus {
-                Text("Status").frame(width: ListGrid.status, alignment: .leading)
+                headerCell("Status", width: columns.status, alignment: .leading) {
+                    ListColumnResizeHandle(width: $widthStatus, range: ListColumnWidth.statusRange)
+                }
             }
             if columns.showsPriority {
-                Text("Priority").frame(width: ListGrid.priority, alignment: .leading)
+                headerCell("Priority", width: columns.priority, alignment: .leading) {
+                    ListColumnResizeHandle(width: $widthPriority, range: ListColumnWidth.priorityRange)
+                }
             }
             if columns.showsDue {
-                Text("Due").frame(width: ListGrid.due, alignment: .leading)
+                headerCell("Due", width: columns.due, alignment: .leading) {
+                    ListColumnResizeHandle(width: $widthDue, range: ListColumnWidth.dueRange)
+                }
             }
             if columns.showsLabels {
-                Text("Labels").frame(width: ListGrid.labels, alignment: .leading)
+                headerCell("Labels", width: columns.labels, alignment: .leading) {
+                    ListColumnResizeHandle(width: $widthLabels, range: ListColumnWidth.labelsRange)
+                }
             }
             if columns.showsModule {
-                Text("Module").frame(width: ListGrid.module, alignment: .leading)
+                headerCell("Module", width: columns.module, alignment: .leading) {
+                    ListColumnResizeHandle(width: $widthModule, range: ListColumnWidth.moduleRange)
+                }
             }
         }
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
         .textCase(.uppercase)
     }
+
+    private func headerCell<Handle: View>(
+        _ title: String,
+        width: CGFloat,
+        alignment: Alignment,
+        @ViewBuilder handle: () -> Handle
+    ) -> some View {
+        Text(title)
+            .frame(width: width, alignment: alignment)
+            .overlay(alignment: .trailing) {
+                handle()
+                    .offset(x: ListGrid.gap / 2)
+            }
+    }
+
 }
 
 /// One work item as aligned cells under the list column header.
 private struct ListColumnRow: View {
     @Bindable var model: AppModel
     let task: TaskItem
-    let columns: ListColumnVisibility
+    let columns: ListColumnLayout
     @ViewState private var isHovered = false
 
     private var isSelected: Bool {
@@ -420,7 +558,7 @@ private struct ListColumnRow: View {
         }
         .padding(.horizontal, ListGrid.rowInset)
         .padding(.vertical, 5)
-        .frame(minWidth: columns.minimumWidth, maxWidth: .infinity, alignment: .leading)
+        .frame(width: columns.preferredWidth, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(rowFill)
@@ -466,7 +604,7 @@ private struct ListColumnRow: View {
                     }
             }
         }
-        .frame(minWidth: ListGrid.nameMin, maxWidth: .infinity, alignment: .leading)
+        .frame(width: columns.name, alignment: .leading)
     }
 
     private var idCell: some View {
@@ -474,7 +612,7 @@ private struct ListColumnRow: View {
             .font(.system(size: 12, weight: .medium).monospacedDigit())
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .frame(width: ListGrid.id, alignment: .leading)
+            .frame(width: columns.id, alignment: .leading)
             .help("Copy ID")
             .onTapGesture {
                 select()
@@ -499,7 +637,7 @@ private struct ListColumnRow: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: ListGrid.type, alignment: .center)
+        .frame(width: columns.type, alignment: .center)
         .help(task.kind.title)
     }
 
@@ -530,7 +668,7 @@ private struct ListColumnRow: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: ListGrid.status, alignment: .leading)
+        .frame(width: columns.status, alignment: .leading)
     }
 
     private var priorityCell: some View {
@@ -554,7 +692,7 @@ private struct ListColumnRow: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: ListGrid.priority, alignment: .leading)
+        .frame(width: columns.priority, alignment: .leading)
     }
 
     private var dueCell: some View {
@@ -579,7 +717,7 @@ private struct ListColumnRow: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: ListGrid.due, alignment: .leading)
+        .frame(width: columns.due, alignment: .leading)
     }
 
     private var labelsCell: some View {
@@ -615,7 +753,7 @@ private struct ListColumnRow: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: ListGrid.labels, alignment: .leading)
+        .frame(width: columns.labels, alignment: .leading)
     }
 
     private var moduleCell: some View {
@@ -649,7 +787,7 @@ private struct ListColumnRow: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: ListGrid.module, alignment: .leading)
+        .frame(width: columns.module, alignment: .leading)
     }
 
     private func setDue(_ day: String?) {
