@@ -114,3 +114,16 @@ Rust core plus a SwiftUI app, local SQLite data, no server, no Xcode project.
 - Every action has a menu item and a keyboard shortcut (`AppCommands.swift`). ⌘S is our own Hide Sidebar item (no `SidebarCommands()`: there is no split view). SwiftUI re-reads `Commands` only when AppKit updates the menus (before a real key press or when a menu opens); `tools/snap.sh` presses shortcuts through the menu after forcing that update and logs `SHORTCUT`, `SEARCH`, `NEWPROJECT`, `PROJECTMENU`, `PROJECTLIST`, `PINS`, `COMMAND`, `RENAME`, `HISTORY`, `MODAL`, `CREATE`, `MARKDOWN`, and `EDIT` lines to check.
 - One thing open over the window at a time: the search bar, every sheet, the theme and icon popovers, and the prompts are model state whose `didSet` calls `opened(_:)` (`AppModel.swift`), which closes the rest. A new one of these gets a `Presentation` case there. `MODAL` lines show ⌘K, ⌘N, and ⌥⌘P swapping, sheets included.
 - Avoid `⌘⌫` and other text-editing shortcuts for destructive menu items: they fire while typing in a field.
+
+## Working rules (token use)
+- Change only what was asked. List other ideas at the end.
+- Search first, then read only the part of a file you need. Don't re-read what is already in this session.
+- Send long command output to a file and read only the failures or a summary.
+- Run independent lookups together, not one at a time.
+- Run the smallest test that proves the change. Run the full suite once, before merge. After a failure, rerun only what failed.
+- Run a command in the foreground with a long enough timeout. Never loop on sleep to check on it.
+- Use a helper agent only for independent work or noisy searches. Give it a complete brief, the files it may touch and a limit, and ask for a summary under 20 lines.
+- After two failed tries at the same approach, stop and tell me.
+- Keep the project state file to the current version and open items. Move history elsewhere.
+- Before we stop, write a checkpoint: done, open, next, gotchas. Start the next session from it.
+- Replies: the result, then what I need to do. No recaps.
